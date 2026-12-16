@@ -223,3 +223,132 @@ def test_budget_omits_whole_records():
     result = fit(data, 1024)
     assert result["omitted"] == 1 and result["items"][0]["decision_id"] == 1
     assert "solution" not in str(result)
+
+
+def test_cli_preflight_and_onboarding_byte_budget(project, tmp_path, monkeypatch):
+    import asyncio
+    import sys
+    from mcp import Client, StdioServerParameters
+    from agentmemory._mcp.launch import server_args
+
+    _first, _removed, key = populate(project)
+    root = project.directory
+    with closing(sqlite3.connect(project.database)) as db, db:
+        for idx in range(6):
+            save_error(
+                db,
+                key,
+                f"Multibyte café issue {idx} — 日本語",
+                f"Solution détails {idx} " + ("é" * 80),
+            )
+    for idx in range(6):
+        change(project, action="add", error_id=idx + 2, file="auth.py")
+
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+
+    # Default CLI behavior stays unbudgeted.
+    unbudgeted_pre = runner.invoke(
+        app, ["git", "preflight", "--file", "auth.py", "--db", str(project.database), "--json"]
+    )
+    assert unbudgeted_pre.exit_code == 0, unbudgeted_pre.output
+    unbudgeted_pre_data = json.loads(unbudgeted_pre.stdout)
+    assert unbudgeted_pre_data.get("omitted", 0) == 0
+
+    unbudgeted_onb = runner.invoke(
+        app, ["git", "onboarding", "--db", str(project.database), "--json"]
+    )
+    assert unbudgeted_onb.exit_code == 0, unbudgeted_onb.output
+    unbudgeted_onb_data = json.loads(unbudgeted_onb.stdout)
+    assert unbudgeted_onb_data.get("omitted", 0) == 0
+
+    # Compare CLI --byte-budget selection & omission counts against MCP stdio on the same snapshot.
+    cli_pre = runner.invoke(
+        app,
+        [
+            "git",
+            "preflight",
+            "--file",
+            "auth.py",
+            "--byte-budget",
+            "1024",
+            "--db",
+            str(project.database),
+            "--json",
+        ],
+    )
+    assert cli_pre.exit_code == 0, cli_pre.output
+    cli_pre_data = json.loads(cli_pre.stdout)
+
+    cli_pre_pretty = runner.invoke(
+        app,
+        [
+            "git",
+            "preflight",
+            "--file",
+            "auth.py",
+            "--byte-budget",
+            "1024",
+            "--db",
+            str(project.database),
+        ],
+    )
+    assert cli_pre_pretty.exit_code == 0, cli_pre_pretty.output
+    cli_pre_pretty_data = json.loads(cli_pre_pretty.stdout)
+
+    cli_onb = runner.invoke(
+        app,
+        ["git", "onboarding", "--byte-budget", "1024", "--db", str(project.database), "--json"],
+    )
+    assert cli_onb.exit_code == 0, cli_onb.output
+    cli_onb_data = json.loads(cli_onb.stdout)
+
+    async def call_mcp():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=server_args(root, project.database),
+            cwd=tmp_path,
+            env={"AGENTMEMORY_USAGE": "0"},
+        )
+        async with Client(params, read_timeout_seconds=20) as client:
+            mcp_pre = await client.call_tool(
+                "git_preflight", {"files": ["auth.py"], "byte_budget": 1024}
+            )
+            mcp_onb = await client.call_tool("git_onboarding", {"byte_budget": 1024})
+            return mcp_pre, mcp_onb
+
+    mcp_pre, mcp_onb = asyncio.run(call_mcp())
+    assert not mcp_pre.is_error and not mcp_onb.is_error
+
+    # Selected items and omission counts match MCP identically; no records are split.
+    assert cli_pre_data["items"] == mcp_pre.structured_content["items"]
+    assert cli_pre_data["omitted"] == mcp_pre.structured_content["omitted"]
+    assert cli_pre_data["omitted"] > 0
+    assert len(cli_pre_data["items"]) + cli_pre_data["omitted"] == len(unbudgeted_pre_data["items"])
+    assert len(json.dumps(cli_pre_data, ensure_ascii=False, indent=2).encode("utf-8")) <= 1024
+    unbudgeted_errors = {
+        item["error_id"]: item for item in unbudgeted_pre_data["items"] if item["kind"] == "error"
+    }
+    for item in cli_pre_data["items"]:
+        if item["kind"] == "error":
+            assert item == unbudgeted_errors[item["error_id"]]
+    # Pretty terminal formatting preserves the exact same selected items & omission count.
+    assert cli_pre_pretty_data["items"] == cli_pre_data["items"]
+    assert cli_pre_pretty_data["omitted"] == cli_pre_data["omitted"]
+
+    assert cli_onb_data["items"] == mcp_onb.structured_content["items"]
+    assert cli_onb_data["omitted"] == mcp_onb.structured_content["omitted"]
+    assert len(json.dumps(cli_onb_data, ensure_ascii=False, indent=2).encode("utf-8")) <= 1024
+
+    # Invalid byte budgets are rejected before analysis without creating or touching SQLite files.
+    untouched_db = tmp_path / "never_created.sqlite3"
+    for cmd in (
+        ["git", "preflight", "--file", "auth.py"],
+        ["git", "onboarding"],
+    ):
+        for bad_budget in ("512", "65536"):
+            res = runner.invoke(
+                app, [*cmd, "--byte-budget", bad_budget, "--db", str(untouched_db), "--json"]
+            )
+            assert res.exit_code != 0
+            assert not untouched_db.exists()

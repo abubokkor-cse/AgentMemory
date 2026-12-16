@@ -44,14 +44,15 @@ For this example project the equivalent commands are
 
 ```sh
 agentmemory git preflight --file services/catalog.py --file pyproject.toml --json
+agentmemory git preflight --file services/catalog.py --byte-budget 1024 --json
 agentmemory git impact --file services/catalog.py --depth 2
 agentmemory git hotspots
 agentmemory git cochange --file services/catalog.py
 agentmemory git onboarding
-agentmemory git onboarding --package packages/catalog
+agentmemory git onboarding --package packages/catalog --byte-budget 8192 --json
 ```
 
-Choose **Overview → Start onboarding** to copy a project or package report. The dashboard fits this report to 8,192 bytes. Inspect the omitted count. CLI reports are unbudgeted. Use `--db` after each subcommand for a custom database.
+Choose **Overview → Start onboarding** to copy a project or package report. The dashboard fits this report to 8,192 bytes. Inspect the omitted count. CLI reports are unbudgeted by default; pass `--byte-budget` (1,024 to 32,768 UTF-8 bytes) to `git preflight` or `git onboarding` to reproduce MCP record selection and omission counts (the budget applies to the report payload, separate from terminal formatting). Use `--db` after each subcommand for a custom database.
 
 ### Reading the evidence
 
