@@ -177,6 +177,19 @@ def test_stdio_and_http(project, tmp_path):
             none = await client.call_tool("git_explain", {"file": "unknown.py"})
             assert not none.structured_content["items"]
             assert (await client.call_tool("git_explain", {"file": "../bad"})).is_error
+            for bad_args in (
+                {"files": []},
+                {"files": [f"file_{idx}.py" for idx in range(21)]},
+                {"files": ["../bad.py"]},
+                {"files": ["cache.py"], "depth": 0},
+                {"files": ["cache.py"], "depth": 3},
+            ):
+                assert (await client.call_tool("git_preflight", bad_args)).is_error
+            after = await client.call_tool(
+                "git_preflight", {"files": ["cache.py"], "byte_budget": 1024}
+            )
+            assert not after.is_error and after.structured_content["items"]
+            assert len(after.content[0].text.encode()) <= 1024
 
     asyncio.run(exercise())
     with LocalServer(project, 0) as server:
