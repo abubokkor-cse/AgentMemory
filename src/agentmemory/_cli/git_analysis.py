@@ -9,9 +9,9 @@ from .context import DatabaseOption
 from .git import Json, run
 from .git_packages import git
 
+ByteBudget = Annotated[int | None, typer.Option("--byte-budget", min=1024, max=32768)]
 Files = Annotated[list[str], typer.Option("--file")]
 Depth = Annotated[int, typer.Option(min=1, max=2)]
-ByteBudget = Annotated[int | None, typer.Option("--byte-budget", min=1024, max=32768)]
 
 
 @git.command()
