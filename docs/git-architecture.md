@@ -12,9 +12,10 @@ First scan the target worktree locally, then query architecture through the CLI,
 uv run --project /path/to/AgentMemory agentmemory git scan --limit 200
 uv run --project /path/to/AgentMemory agentmemory git architecture --json
 uv run --project /path/to/AgentMemory agentmemory git architecture --package apps/web --json
+uv run --project /path/to/AgentMemory agentmemory git architecture --budget 8192 --json
 ```
 
-Use the same `--db` option after each subcommand when using a custom SQLite database.
+Use the same `--db` option after each subcommand when using a custom SQLite database. Pass `--budget` (1,024 to 32,768 UTF-8 bytes) to reproduce MCP byte-budget packing from the CLI; omit it for unbudgeted CLI output.
 
 ### MCP tool
 

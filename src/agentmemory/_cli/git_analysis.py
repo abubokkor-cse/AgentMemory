@@ -11,12 +11,18 @@ from .git_packages import git
 
 Files = Annotated[list[str], typer.Option("--file")]
 Depth = Annotated[int, typer.Option(min=1, max=2)]
+Budget = Annotated[int | None, typer.Option("--budget", min=1024, max=32768)]
 
 
 @git.command()
-def architecture(db: DatabaseOption = None, package: str = "", as_json: Json = False):
+def architecture(
+    db: DatabaseOption = None,
+    package: str = "",
+    budget: Budget = None,
+    as_json: Json = False,
+):
     """Inspect package, module and inferred layer relationships from the saved scan."""
-    run(db, as_json, lambda m: analyze_architecture(m, package=package))
+    run(db, as_json, lambda m: analyze_architecture(m, package=package, budget=budget))
 
 
 @git.command()

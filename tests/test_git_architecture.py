@@ -629,3 +629,63 @@ def test_pack_incremental_exactness_and_linear_serialization_at_all_budgets(monk
             assert packed["items"][0]["edges"] == cycle_item["edges"]
             assert packed["items"][1]["kind"] == "unresolved"
             assert len(packed["items"]) > 10
+
+
+def test_cli_git_architecture_budget_option(project, tmp_path, monkeypatch):
+    root = project.directory
+    put(root, "pkg/a.py", "import pkg.b\n")
+    put(root, "pkg/b.py", "import pkg.a\n")
+    for idx in range(15):
+        put(root, f"pkg/mod_{idx:02d}.py", f"VALUE = {idx}\n")
+    commit(root, "feat: add cycle and modules for CLI budget test")
+    scan(project)
+
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+
+    # Default (no --budget) remains unbudgeted with omitted == 0.
+    unbudgeted = runner.invoke(
+        app, ["git", "architecture", "--db", str(project.database), "--json"]
+    )
+    assert unbudgeted.exit_code == 0, unbudgeted.output
+    unbudgeted_data = json.loads(unbudgeted.stdout)
+    assert unbudgeted_data["omitted"] == 0
+
+    # --budget 1024 produces valid JSON whose pretty-printed UTF-8 size fits within 1024 bytes.
+    tight = runner.invoke(
+        app, ["git", "architecture", "--budget", "1024", "--db", str(project.database), "--json"]
+    )
+    assert tight.exit_code == 0, tight.output
+    tight_data = json.loads(tight.stdout)
+    pretty_tight = json.dumps(tight_data, ensure_ascii=False, indent=2).encode("utf-8")
+    assert len(pretty_tight) <= 1024
+    assert tight_data["omitted"] > 0
+    assert tight_data.get("has_cycles") is True or tight_data.get("summary", {}).get("has_cycles") is True
+
+    # --budget 8192 produces valid JSON whose pretty-printed UTF-8 size fits within 8192 bytes.
+    medium = runner.invoke(
+        app, ["git", "architecture", "--budget", "8192", "--db", str(project.database), "--json"]
+    )
+    assert medium.exit_code == 0, medium.output
+    medium_data = json.loads(medium.stdout)
+    pretty_medium = json.dumps(medium_data, ensure_ascii=False, indent=2).encode("utf-8")
+    assert len(pretty_medium) <= 8192
+    assert len(medium_data["items"]) >= len(tight_data["items"])
+
+    # Out-of-range budgets exit non-zero with a clear message and never create or touch SQLite files.
+    untouched_db = tmp_path / "never_created.sqlite3"
+    existing_bytes = project.database.read_bytes()
+    for bad_budget in ("512", "65536"):
+        bad = runner.invoke(
+            app, ["git", "architecture", "--budget", bad_budget, "--db", str(untouched_db), "--json"]
+        )
+        assert bad.exit_code != 0
+        assert "1024" in bad.output or "budget" in bad.output.lower()
+        assert not untouched_db.exists()
+
+        bad_existing = runner.invoke(
+            app,
+            ["git", "architecture", "--budget", bad_budget, "--db", str(project.database), "--json"],
+        )
+        assert bad_existing.exit_code != 0
+        assert project.database.read_bytes() == existing_bytes
