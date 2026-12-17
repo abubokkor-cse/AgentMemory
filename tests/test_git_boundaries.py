@@ -48,6 +48,85 @@ def test_scope_and_rewrites(project, tmp_path):
     assert not report(linked)["items"] and report(fresh)["items"]
 
 
+def test_shallow_deepening_and_branch_rewrite_isolation(project, tmp_path):
+    root = project.directory
+    seed(project)
+    (root / "ephemeral.py").write_text("value = 1\n")
+    dropped_oid = commit(root, "feat: ephemeral commit")
+    expected_head = git(root, "rev-parse", "HEAD").strip()
+
+    # Local-only shallow clone from the temporary fixture (no network).
+    clone = tmp_path / "shallow_clone"
+    git(root, "clone", "--depth=1", root.as_uri(), str(clone))
+    fresh = replace(project, directory=clone, scope=resolve_git_project(clone))
+
+    def repo_state(path):
+        return (
+            git(path, "rev-parse", "HEAD"),
+            git(path, "for-each-ref"),
+            (path / ".git/config").read_bytes(),
+        )
+
+    before_shallow = repo_state(clone)
+    first = scan(fresh)
+    assert first["cached"] is False
+    assert first["head"] == expected_head
+    assert first["commits"] == 1
+    assert "Shallow history" in first["gaps"]
+    assert repo_state(clone) == before_shallow
+    assert scan(fresh)["cached"] is True
+
+    # Deepen by 1 commit while keeping HEAD identical: must not be treated as unchanged.
+    git(clone, "fetch", "--deepen=1", "origin")
+    assert git(clone, "rev-parse", "HEAD").strip() == expected_head
+    before_deep = repo_state(clone)
+    deeper = scan(fresh)
+    assert deeper["cached"] is False
+    assert deeper["head"] == expected_head
+    assert deeper["commits"] == 2
+    assert "Shallow history" in deeper["gaps"]
+    assert repo_state(clone) == before_deep
+
+    # Unshallow completely under the same HEAD: older commits and dependency history appear.
+    git(clone, "fetch", "--unshallow", "origin")
+    assert git(clone, "rev-parse", "HEAD").strip() == expected_head
+    before_full = repo_state(clone)
+    full = scan(fresh)
+    assert full["cached"] is False
+    assert full["head"] == expected_head
+    assert full["commits"] == 4
+    assert "Shallow history" not in full["gaps"]
+    assert any(item.get("subject") == "feat: add Redis" for item in report(fresh)["items"])
+    assert repo_state(clone) == before_full
+
+    # Branch rewrite makes a previously scanned commit unreachable while a linked worktree keeps its view.
+    other = tmp_path / "linked_keep"
+    git(root, "worktree", "add", "--detach", str(other), "HEAD")
+    linked = replace(project, directory=other)
+    scan(project)
+    scan(linked)
+    assert any(item.get("commit") == dropped_oid for item in report(project)["items"])
+    assert any(item.get("commit") == dropped_oid for item in report(linked)["items"])
+
+    git(root, "reset", "--hard", "HEAD~1")
+    (root / "replacement.py").write_text("value = 2\n")
+    replacement_oid = commit(root, "feat: rewritten tip")
+
+    before_rewrite_scan = repo_state(root)
+    rewritten = scan(project)
+    assert rewritten["cached"] is False
+    assert repo_state(root) == before_rewrite_scan
+
+    project_items = report(project)["items"]
+    assert all(item.get("commit") != dropped_oid for item in project_items)
+    assert all(item.get("subject") != "feat: ephemeral commit" for item in project_items)
+    assert any(item.get("commit") == replacement_oid for item in project_items)
+
+    linked_items = report(linked)["items"]
+    assert any(item.get("commit") == dropped_oid for item in linked_items)
+    assert all(item.get("commit") != replacement_oid for item in linked_items)
+
+
 def test_redaction_and_local_compare(project, tmp_path):
     root = project.directory
     marker = tmp_path / "executed"
