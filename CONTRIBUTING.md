@@ -28,15 +28,14 @@ git push -u origin docs/setup-help
 
 ## Contribution map
 
-Check the [live issue list](https://github.com/emirhannavdar/AgentMemory/issues) for availability. These effort estimates are suggestions.
+Check the [open unassigned starter issues](https://github.com/emirhannavdar/AgentMemory/issues?q=is%3Aissue%20is%3Aopen%20no%3Aassignee%20label%3A%22good%20first%20issue%22) or the full [live issue list](https://github.com/emirhannavdar/AgentMemory/issues) for availability before starting. These effort estimates are suggestions.
 
 | Effort | Area | Tasks |
 | --- | --- | --- |
-| First change | Docs and plugins | [Record a first decision](https://github.com/emirhannavdar/AgentMemory/issues/29) · [TODO rule](https://github.com/emirhannavdar/AgentMemory/issues/30) · [CLI examples](https://github.com/emirhannavdar/AgentMemory/issues/31) · [MCP Registry manifest](https://github.com/emirhannavdar/AgentMemory/issues/66) |
-| First change | Tests and UI | [Client registrations](https://github.com/emirhannavdar/AgentMemory/issues/32) · [File threshold](https://github.com/emirhannavdar/AgentMemory/issues/40) · [Copy path](https://github.com/emirhannavdar/AgentMemory/issues/41) · [Architecture CLI budget](https://github.com/emirhannavdar/AgentMemory/issues/65) |
-| Intermediate | Search and quality | [Result limit](https://github.com/emirhannavdar/AgentMemory/issues/33) · [Multilingual pairs](https://github.com/emirhannavdar/AgentMemory/issues/34) · [Citation retention](https://github.com/emirhannavdar/AgentMemory/issues/36) |
-| Intermediate | Git parsers | [Python entry points](https://github.com/emirhannavdar/AgentMemory/issues/42) · [JavaScript dependency groups](https://github.com/emirhannavdar/AgentMemory/issues/43) · [Coverage counts](https://github.com/emirhannavdar/AgentMemory/issues/44) · [JS/TS relative imports](https://github.com/emirhannavdar/AgentMemory/issues/67) |
-| Advanced | History and risk | [History rewrites](https://github.com/emirhannavdar/AgentMemory/issues/45) · [Per-file historical risk coverage](https://github.com/emirhannavdar/AgentMemory/issues/68) |
+| First change | Docs and setup | [Record a first decision](https://github.com/emirhannavdar/AgentMemory/issues/29) · [`--uvx` setup and `--dry-run`](https://github.com/emirhannavdar/AgentMemory/issues/92) |
+| First change | Dashboard UI | [Interactive Architecture graph](https://github.com/emirhannavdar/AgentMemory/issues/93) · [Global search 60-result limit hint](https://github.com/emirhannavdar/AgentMemory/issues/33) |
+| Intermediate | Git parsers | [Python CLI command names](https://github.com/emirhannavdar/AgentMemory/issues/42) · [JavaScript dependency groups](https://github.com/emirhannavdar/AgentMemory/issues/43) · [Privacy-safe skip counts](https://github.com/emirhannavdar/AgentMemory/issues/44) · [JS/TS relative imports](https://github.com/emirhannavdar/AgentMemory/issues/67) |
+| Advanced | Diffs, architecture & export | [Local diff preflight](https://github.com/emirhannavdar/AgentMemory/issues/86) · [Architecture scan diff](https://github.com/emirhannavdar/AgentMemory/issues/89) · [Portable memory export/import](https://github.com/emirhannavdar/AgentMemory/issues/91) |
 
 To help with cross-OS or client verification, try the [Redis walkthrough](docs/redis-walkthrough.md) on macOS, Linux, Claude Code or Cursor and report any differences in [Discussion #69](https://github.com/emirhannavdar/AgentMemory/discussions/69). If you prefer feedback to a code change, [share a sanitized example](https://github.com/emirhannavdar/AgentMemory/discussions/52).
 

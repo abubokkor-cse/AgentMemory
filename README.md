@@ -269,13 +269,13 @@ Pick a small change, check the discussion on the issue and follow the [fork-to-P
 
 | Start with | Task |
 | --- | --- |
-| An MCP test | [#58 — Test invalid preflight requests over stdio](https://github.com/emirhannavdar/AgentMemory/issues/58) |
-| A regression test | [#40 — Check the co-change boundary at 50 and 51 files](https://github.com/emirhannavdar/AgentMemory/issues/40) |
-| A CLI improvement | [#59 — Reproduce MCP byte budgets from the terminal](https://github.com/emirhannavdar/AgentMemory/issues/59) |
+| A walkthrough doc | [#29 — Add a first-decision walkthrough](https://github.com/emirhannavdar/AgentMemory/issues/29) |
+| A dashboard improvement | [#93 — Add interactive node selection to the Architecture graph](https://github.com/emirhannavdar/AgentMemory/issues/93) |
+| A setup enhancement | [#92 — Add `--uvx` MCP registration mode and `--dry-run` preview](https://github.com/emirhannavdar/AgentMemory/issues/92) |
 
 For a deeper Git challenge, add a test for a reused file name or a workspace with ambiguous package references. Check the [contribution map](CONTRIBUTING.md#contribution-map) for more options.
 
-[Good first issues](https://github.com/emirhannavdar/AgentMemory/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) · [Help wanted](https://github.com/emirhannavdar/AgentMemory/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22) · [Ask a question](https://github.com/emirhannavdar/AgentMemory/discussions/categories/q-a)
+[Open unassigned starter issues](https://github.com/emirhannavdar/AgentMemory/issues?q=is%3Aissue%20is%3Aopen%20no%3Aassignee%20label%3A%22good%20first%20issue%22) · [Good first issues](https://github.com/emirhannavdar/AgentMemory/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) · [Help wanted](https://github.com/emirhannavdar/AgentMemory/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22) · [Ask a question](https://github.com/emirhannavdar/AgentMemory/discussions/categories/q-a)
 
 One useful contribution is a case where your agent **should have questioned an old decision**. Can you reproduce it with two small files and a checkpoint? Share the expected behavior, the actual result and your OS and client versions in a [sanitized issue](https://github.com/emirhannavdar/AgentMemory/issues/new). Never include private project data or credentials.
 
