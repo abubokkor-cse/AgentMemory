@@ -120,6 +120,55 @@ def test_merge_pairs_and_dismissal(project):
     assert not report(project, kind="pair", agents=True)["items"]
 
 
+def test_cochange_cutoff_at_50_and_51_files(project):
+    root = project.directory
+
+    def write_and_commit(names, tag):
+        for name in names:
+            (root / name).write_text(f"{name}={tag}\n")
+        commit(root, f"change: {tag}")
+
+    bulk_48 = [f"bulk_{idx:02d}.py" for idx in range(1, 49)]
+    bulk_49 = [*bulk_48, "bulk_49.py"]
+
+    # Two small shared commits plus one solo commit for alpha.py.
+    write_and_commit(["alpha.py", "beta.py"], "small-1")
+    write_and_commit(["alpha.py", "beta.py"], "small-2")
+    write_and_commit(["alpha.py"], "alpha-solo")
+    # One small shared commit for bulk_01/bulk_02 so only an excluded 51-file
+    # commit would push them to 3 co-changes.
+    write_and_commit(["bulk_01.py", "bulk_02.py"], "bulk-pair-small")
+    # Exactly 50 eligible files: included in co-change counts, bringing
+    # (alpha.py, beta.py) to shared=3, union=4 (alpha=4, beta=3).
+    write_and_commit(["alpha.py", "beta.py", *bulk_48], "cutoff-50")
+    # Exactly 51 eligible files: excluded from co-change counts, but still
+    # counted in file activity.
+    write_and_commit(["alpha.py", "beta.py", *bulk_49], "cutoff-51")
+    write_and_commit(["unrelated.py"], "unrelated-solo")
+
+    scanned = scan(project)
+    assert scanned["excluded_bulk"] == 1
+    assert status(project)["excluded_bulk"] == 1
+    assert "Pair comparison limit" not in scanned["gaps"]
+
+    pairs = report(project, kind="pair")["items"]
+    assert len(pairs) == 1
+    pair = pairs[0]
+    assert pair["path"] == "alpha.py"
+    assert pair["other"] == "beta.py"
+    assert pair["shared"] == 3
+    assert pair["union"] == 4
+    assert pair["jaccard"] == 0.75
+
+    activity = {item["path"]: item for item in report(project, kind="activity")["items"]}
+    assert activity["alpha.py"]["commits"] == 5
+    assert activity["beta.py"]["commits"] == 4
+    assert activity["bulk_01.py"]["commits"] == 3
+    assert activity["bulk_02.py"]["commits"] == 3
+    assert activity["bulk_49.py"]["commits"] == 1
+    assert activity["unrelated.py"]["commits"] == 1
+
+
 def test_atomic_and_concurrent(project, monkeypatch):
     seed(project)
     scan(project)
