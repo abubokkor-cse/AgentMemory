@@ -120,7 +120,7 @@ In [eight controlled questions](docs/git-context-benchmark.md), 2,048 bytes per 
 
 ## Quick start
 
-Use Python 3.12+, Git and [uv](https://docs.astral.sh/uv/). Run these commands in a Git project with at least one commit. You can try the dashboard without an agent account. For an isolated test, use the [Redis walkthrough](docs/redis-walkthrough.md).
+Use Python 3.12+, Git and [uv](https://docs.astral.sh/uv/). Run these commands in a Git project with at least one commit. You can try the dashboard without an agent account — follow the [disposable project walkthrough](docs/dashboard.md#walk-through-a-first-decision-in-a-disposable-project) for a non-Git demo, or use the [Redis walkthrough](docs/redis-walkthrough.md) for a Git-backed example.
 
 ```sh
 uv tool install agentmemory-local==0.2.0
