@@ -66,6 +66,43 @@ def test_unverified_and_legacy(memory):
         assert "PRIVATE" not in json.dumps(agent_summary(memory))
 
 
+@pytest.mark.parametrize("client", ["codex", "cursor"])
+def test_codex_and_cursor_disabled_and_legacy(memory, client):
+    root = memory.directory
+    config = root / CONFIG_PATHS[client]
+    config.parent.mkdir(parents=True, exist_ok=True)
+    args = server_args(root, memory.database)
+    assert args[0] == "-I"
+
+    def write_config(entry_args, *, disabled=False):
+        if client == "codex":
+            lines = [
+                "[mcp_servers.agentmemory]",
+                f"command = {json.dumps(sys.executable, ensure_ascii=False)}",
+                f"args = {json.dumps(entry_args, ensure_ascii=False)}",
+            ]
+            if disabled:
+                lines.append("enabled = false")
+            text = "\n".join(lines) + "\n"
+        else:
+            entry = {"command": sys.executable, "args": entry_args}
+            if disabled:
+                entry["disabled"] = True
+            text = json.dumps({"mcpServers": {"agentmemory": entry}}, indent=2) + "\n"
+        config.write_text(text, encoding="utf-8")
+        return config.read_bytes()
+
+    for expected, entry_args, disabled in (
+        ("disabled", args, True),
+        ("legacy", args[1:], False),
+        ("matched", args, False),
+    ):
+        before = write_config(entry_args, disabled=disabled)
+        assert states(memory)[client] == expected
+        assert config.read_bytes() == before
+    assert not memory.database.exists()
+
+
 def test_redirected_config(memory, tmp_path):
     target = tmp_path / "outside"
     target.write_text("{}")
