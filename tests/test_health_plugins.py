@@ -93,6 +93,25 @@ def test_index_matches_exhaustive_pairs():
     assert len({tuple(pair) for pair in examples}) == len(examples)
 
 
+def test_multilingual_benchmark_fixture_reports_expected_pairs():
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "benchmarks" / "health.py"
+    spec = importlib.util.spec_from_file_location("agentmemory_bench_health", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    result = module.measure_multilingual()
+    assert result["fixture"] == "multilingual"
+    assert result["complete"] is True
+    assert result["records"] == len(module.MULTILINGUAL_RECORDS)
+    assert result["expected"] == len(module.EXPECTED_MULTILINGUAL_PAIRS)
+    assert result["matched"] == result["expected"]
+    assert result["missed"] == []
+    assert result["unexpected"] == []
+
+
 @pytest.mark.parametrize("raw", [
     b"invalid", b"x" * 16385, b"\xff", b'version=true', b'version=1\ntemplate="$command"',
     b'version=1\ntemplate="api_key=synthetic-test-value-42 $body"',

@@ -52,3 +52,9 @@ Run `uv run python benchmarks/health.py`. On Windows with CPython 3.12.15 the sy
 | 10,000 | 500 | 500 | 1.134 | 29.01 |
 
 Rare-token prefix indexing reduces candidate pairs on this fixture. Repeated language can produce many more candidates. Scanning stops at 250,000 candidate comparisons and reports partial coverage. Git evidence, custom rules, real text distributions and disk speed can substantially change timings.
+
+### Multilingual similarity fixture
+
+Run `uv run python benchmarks/health.py --fixture multilingual` to evaluate synthetic English and Turkish decisions containing accented characters (`ç`, `ğ`, `ı`, `İ`, `ö`, `ş`, `ü`, `é`), near duplicates, unrelated controls, and a cross-language control (not expected to match under lexical Dice similarity). Expected record ID pairs are fixed before running `analyze`; the JSON summary reports `complete`, `candidates`, `expected`, `matched`, `missed`, and `unexpected` pairs separately.
+
+On macOS (arm64) with CPython 3.13.7, the 12-record multilingual fixture completed cleanly with `4` candidate comparisons, `4 / 4` expected pairs matched, `0` missed pairs, and `0` unexpected pairs.
