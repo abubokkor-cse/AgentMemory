@@ -117,3 +117,179 @@ def test_isolated_clone_does_not_inherit_risk(project, tmp_path):
     result = analyze(other, "risk", files=["auth.py"])
     assert ratings(result)["auth.py"]["level"] == "medium"
     assert not any(row["kind"] in {"decision", "error"} for row in result["items"])
+
+
+def test_cli_risk_byte_budget_matches_mcp_and_preserves_unknown(project, tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    import sys
+    from contextlib import closing
+
+    from mcp import Client, StdioServerParameters
+
+    from agentmemory._mcp.launch import server_args
+    from agentmemory.error_memory import save_error
+
+    _, _, key = populate(project)
+    root = project.directory
+    with closing(sqlite3.connect(project.database)) as db, db:
+        for idx in range(6):
+            save_error(
+                db,
+                key,
+                f"Multibyte café risk issue {idx} — 日本語",
+                f"Solution détails {idx} " + ("é" * 80),
+            )
+    for idx in range(6):
+        change(project, action="add", error_id=idx + 2, file="auth.py")
+
+    files = ["auth.py", "client.py"]
+    monkeypatch.chdir(root)
+    runner = CliRunner()
+
+    # Default CLI risk remains unbudgeted.
+    default_res = runner.invoke(
+        app,
+        [
+            "git",
+            "risk",
+            "--file",
+            "auth.py",
+            "--file",
+            "client.py",
+            "--depth",
+            "2",
+            "--db",
+            str(project.database),
+            "--json",
+        ],
+    )
+    assert default_res.exit_code == 0, default_res.output
+    default_data = json.loads(default_res.stdout)
+    assert default_data.get("omitted", 0) == 0
+    assert ratings(default_data)["auth.py"]["level"] == "high"
+    assert ratings(default_data)["client.py"]["level"] == "unknown"
+
+    # Compare CLI --byte-budget 1024 and 32768 against MCP git_preflight(include_risk=True).
+    cli_by_budget = {}
+    for budget in (1024, 32768):
+        res = runner.invoke(
+            app,
+            [
+                "git",
+                "risk",
+                "--file",
+                "auth.py",
+                "--file",
+                "client.py",
+                "--depth",
+                "2",
+                "--byte-budget",
+                str(budget),
+                "--db",
+                str(project.database),
+                "--json",
+            ],
+        )
+        assert res.exit_code == 0, res.output
+        cli_by_budget[budget] = json.loads(res.stdout)
+
+    # Pretty terminal output preserves the exact same selected items & omission count as --json.
+    pretty_1024 = runner.invoke(
+        app,
+        [
+            "git",
+            "risk",
+            "--file",
+            "auth.py",
+            "--file",
+            "client.py",
+            "--depth",
+            "2",
+            "--byte-budget",
+            "1024",
+            "--db",
+            str(project.database),
+        ],
+    )
+    assert pretty_1024.exit_code == 0, pretty_1024.output
+    pretty_1024_data = json.loads(pretty_1024.stdout)
+    assert pretty_1024_data["items"] == cli_by_budget[1024]["items"]
+    assert pretty_1024_data["omitted"] == cli_by_budget[1024]["omitted"]
+
+    async def call_mcp():
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=server_args(root, project.database),
+            cwd=tmp_path,
+            env={"AGENTMEMORY_USAGE": "0"},
+        )
+        async with Client(params, read_timeout_seconds=20) as client:
+            mcp_1024 = await client.call_tool(
+                "git_preflight",
+                {"files": files, "depth": 2, "include_risk": True, "byte_budget": 1024},
+            )
+            mcp_32768 = await client.call_tool(
+                "git_preflight",
+                {"files": files, "depth": 2, "include_risk": True, "byte_budget": 32768},
+            )
+            return mcp_1024, mcp_32768
+
+    mcp_1024, mcp_32768 = asyncio.run(call_mcp())
+    assert not mcp_1024.is_error and not mcp_32768.is_error
+
+    for budget, mcp_reply in ((1024, mcp_1024), (32768, mcp_32768)):
+        cli_data = cli_by_budget[budget]
+        assert cli_data["items"] == mcp_reply.structured_content["items"]
+        assert cli_data["omitted"] == mcp_reply.structured_content["omitted"]
+        assert len(json.dumps(cli_data, ensure_ascii=False, indent=2).encode("utf-8")) <= budget
+        assert len(cli_data["items"]) + cli_data["omitted"] == len(default_data["items"])
+        assert ratings(cli_data)["client.py"]["level"] == "unknown"
+
+    assert cli_by_budget[1024]["omitted"] > 0
+    assert cli_by_budget[32768]["omitted"] == 0
+
+    # Incomplete coverage stays unknown even under tight byte budgets.
+    scan(project, quick=True)
+    quick_res = runner.invoke(
+        app,
+        [
+            "git",
+            "risk",
+            "--file",
+            "auth.py",
+            "--file",
+            "client.py",
+            "--depth",
+            "2",
+            "--byte-budget",
+            "1024",
+            "--db",
+            str(project.database),
+            "--json",
+        ],
+    )
+    assert quick_res.exit_code == 0, quick_res.output
+    quick_data = json.loads(quick_res.stdout)
+    assert ratings(quick_data)["auth.py"]["level"] == "unknown"
+    assert ratings(quick_data)["client.py"]["level"] == "unknown"
+
+    # Out-of-range byte budgets fail validation before opening or creating a database.
+    untouched_db = tmp_path / "never_created.sqlite3"
+    for bad_budget in ("1023", "32769"):
+        bad_res = runner.invoke(
+            app,
+            [
+                "git",
+                "risk",
+                "--file",
+                "auth.py",
+                "--byte-budget",
+                bad_budget,
+                "--db",
+                str(untouched_db),
+                "--json",
+            ],
+        )
+        assert bad_res.exit_code != 0
+        assert not untouched_db.exists()

@@ -9,9 +9,10 @@ Available in the source checkout after 0.1.0. Run these commands in the target r
 ```sh
 uv run --project /path/to/AgentMemory agentmemory git scan --limit 200
 uv run --project /path/to/AgentMemory agentmemory git risk --file auth.py --file api.py --depth 2 --json
+uv run --project /path/to/AgentMemory agentmemory git risk --file auth.py --file api.py --depth 2 --byte-budget 1024 --json
 ```
 
-In **Git Intelligence → Pre-change Review**, select up to 20 files and choose **Review changes**. For MCP, request `git_preflight` with `{"files":["auth.py"],"include_risk":true}`. Reading a report never starts a scan. The results describe the saved history, not the consequences of a proposed diff.
+In **Git Intelligence → Pre-change Review**, select up to 20 files and choose **Review changes**. For MCP, request `git_preflight` with `{"files":["auth.py"],"include_risk":true}`. CLI `git risk` is unbudgeted by default; pass `--byte-budget` (1,024 to 32,768 UTF-8 bytes) to reproduce MCP record selection and omission counts for the same files and depth (the budget caps the serialized report payload, separate from terminal formatting). Reading a report never starts a scan. The results describe the saved history, not the consequences of a proposed diff.
 
 ### How to read a rating
 
@@ -52,7 +53,7 @@ agentmemory git onboarding
 agentmemory git onboarding --package packages/catalog --byte-budget 8192 --json
 ```
 
-Choose **Overview → Start onboarding** to copy a project or package report. The dashboard fits this report to 8,192 bytes. Inspect the omitted count. CLI reports are unbudgeted by default; pass `--byte-budget` (1,024 to 32,768 UTF-8 bytes) to `git preflight` or `git onboarding` to reproduce MCP record selection and omission counts (the budget applies to the report payload, separate from terminal formatting). Use `--db` after each subcommand for a custom database.
+Choose **Overview → Start onboarding** to copy a project or package report. The dashboard fits this report to 8,192 bytes. Inspect the omitted count. CLI reports are unbudgeted by default; pass `--byte-budget` (1,024 to 32,768 UTF-8 bytes) to `git preflight`, `git risk`, or `git onboarding` to reproduce MCP record selection and omission counts (the budget applies to the report payload, separate from terminal formatting). Use `--db` after each subcommand for a custom database.
 
 ### Reading the evidence
 

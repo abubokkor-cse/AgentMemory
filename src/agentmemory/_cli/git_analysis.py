@@ -39,9 +39,15 @@ def preflight(
 
 
 @git.command()
-def risk(file: Files, db: DatabaseOption = None, depth: Depth = 1, as_json: Json = False):
+def risk(
+    file: Files,
+    db: DatabaseOption = None,
+    depth: Depth = 1,
+    byte_budget: ByteBudget = None,
+    as_json: Json = False,
+):
     """Estimate historical review priority per file and show the supporting evidence."""
-    run(db, as_json, lambda m: analyze(m, "risk", files=file, depth=depth))
+    run(db, as_json, lambda m: analyze(m, "risk", files=file, depth=depth, budget=byte_budget))
 
 
 @git.command()
