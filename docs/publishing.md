@@ -70,6 +70,19 @@ gh run list --workflow publish-pypi.yml --limit 3
 
 Wait for the final verification job. Record both index URLs, the tag, commit, workflow URLs, platform results and checksums. Confirm installation in a fresh environment with `python -m pip install agentmemory-local==0.1.0rc4` and `agentmemory doctor --mcp` in a Git project.
 
+## 7. Publish to the official MCP Registry (`registry.modelcontextprotocol.io`)
+
+After the matching PyPI release is live, publish the root [`server.json`](../server.json) manifest to the official [MCP Registry](https://registry.modelcontextprotocol.io) in this exact five-step order:
+
+1. **Prepare and validate `server.json`.** Confirm `name` (`io.github.emirhannavdar/agentmemory`), `version`, `packages[0].registryType` (`pypi`), `packages[0].identifier` (`agentmemory-local`), `packages[0].version`, and `packages[0].transport.type` (`stdio`, targeting the `agentmemory-mcp` console entry point) match `pyproject.toml`, and run `uv run --locked --offline --no-sync pytest tests/test_release_docs.py -q`.
+2. **Confirm the PyPI ownership marker in `docs/PYPI.md`.** Because `pyproject.toml` sets `readme = "docs/PYPI.md"`, verify `docs/PYPI.md` includes the package description and the exact HTML comment:
+   ```markdown
+   <!-- mcp-name: io.github.emirhannavdar/agentmemory -->
+   ```
+3. **Publish the matching PyPI release** (for example `0.2.0`) containing that `docs/PYPI.md` via steps 3–6 above.
+4. **Verify live PyPI package metadata** exposes the `<!-- mcp-name: io.github.emirhannavdar/agentmemory -->` ownership marker on the published project page / JSON API (`https://pypi.org/pypi/agentmemory-local/json`).
+5. **Publish `server.json` to `registry.modelcontextprotocol.io`** using the official `mcp-publisher` CLI (authenticated with GitHub for the `io.github.emirhannavdar/*` namespace) and confirm the entry resolves cleanly in the registry.
+
 ## Failure recovery
 
 If a check fails, stop promotion. For a verification failure after upload, inspect the published files and rerun only failed verification jobs where possible. Never overwrite an existing version, move a published tag or substitute rebuilt files. If published contents must change, prepare a new RC number and repeat all checks. Changing main also requires a new validation run.
