@@ -1,7 +1,7 @@
 """Rotate only inside the transaction that publishes a different, validated scan."""
 import json
 
-FORMAT = 9
+FORMAT = 10
 TABLES = ("git_previous_scan", "git_previous_finding", "git_lineage")
 
 

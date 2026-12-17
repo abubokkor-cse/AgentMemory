@@ -289,9 +289,17 @@ def parse_javascript_dependencies(doc):
     return accepted, filtered, None
 
 
+_URL_CONSTRAINT_RE = re.compile(
+    r"(?:://|\b(?:git|git\+[a-z0-9.+-]+|ssh|http|https|file|ftp|github|gitlab|bitbucket):)",
+    re.IGNORECASE,
+)
+
+
 def _safe_constraint(value: str) -> str:
     cleaned = value.strip()
     if not cleaned:
+        return ""
+    if _URL_CONSTRAINT_RE.search(cleaned):
         return ""
     try:
         reject_secrets(cleaned)
@@ -372,6 +380,33 @@ def parse_javascript_dependency_details(doc):
     return details
 
 
+def parse_javascript_dependency_groups(doc):
+    """Extract validated npm dependency names grouped by package.json declaration section."""
+    if not isinstance(doc, dict):
+        return {}
+    sections = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+    groups = {}
+    for section in sections:
+        block = doc.get(section)
+        if not isinstance(block, dict):
+            continue
+        found = set()
+        for raw_name, raw_spec in block.items():
+            if not isinstance(raw_name, str) or not isinstance(raw_spec, str):
+                continue
+            try:
+                reject_secrets(raw_name, raw_spec)
+            except SecretDetectedError:
+                continue
+            cleaned = raw_name.strip()
+            if not cleaned or cleaned != raw_name or not valid_package_name(cleaned, ecosystem="javascript"):
+                continue
+            found.add(cleaned.lower())
+        if found:
+            groups[section] = sorted(found)
+    return groups
+
+
 def _add_script_commands(result, scripts):
     """Keep aliases within the remaining fact budget without evicting dependencies."""
     if not scripts:
@@ -446,6 +481,7 @@ def javascript(text):
         spaces = spaces.get("packages", [])
     result = dict(
         dependencies=sorted(accepted),
+        dependency_groups=parse_javascript_dependency_groups(doc),
         dependency_details=parse_javascript_dependency_details(doc),
         _workspace=npm.metadata(doc, spaces),
         entries=names(entries),

@@ -110,6 +110,136 @@ def test_script_map_preserves_manifest_when_malformed_or_truncated():
     assert result["commands"] == parse(reversed(aliases))["commands"]
 
 
+def test_js_dependency_groups_move_workspace_and_privacy(project, monkeypatch):
+    from agentmemory.git_intelligence import snapshots
+
+    root = project.directory
+    private_url = "git+https://internal.example.test/team/private-lib.git"
+    tarball_url = "https://artifacts.internal.example.test/helper-1.0.0.tgz"
+    raw_script = "echo NEVER_STORE_RAW_SCRIPT_COMMAND"
+
+    (root / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo-root",
+                "private": True,
+                "workspaces": ["packages/*"],
+                "scripts": {"build": raw_script},
+                "dependencies": {"react": "^19.0.0", "private-lib": private_url},
+                "devDependencies": {"vitest": "^2.0.0"},
+                "peerDependencies": {"react-dom": "^19.0.0"},
+                "optionalDependencies": {"fsevents": "^2.3.0"},
+            }
+        )
+        + "\n"
+    )
+    (root / "packages" / "web").mkdir(parents=True)
+    (root / "packages" / "ui").mkdir(parents=True)
+    (root / "packages" / "web" / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@demo/web",
+                "scripts": {"dev": raw_script},
+                "dependencies": {"@demo/ui": "1.0.0", "helper-pkg": tarball_url},
+                "devDependencies": {"eslint": "^9.0.0"},
+            }
+        )
+        + "\n"
+    )
+    (root / "packages" / "ui" / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "@demo/ui",
+                "peerDependencies": {"react": "^19.0.0"},
+                "optionalDependencies": {"canvas": "^3.0.0"},
+            }
+        )
+        + "\n"
+    )
+    commit(root, "feat: add npm workspace manifests")
+
+    # Move vitest from devDependencies to dependencies without removing it.
+    (root / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "demo-root",
+                "private": True,
+                "workspaces": ["packages/*"],
+                "scripts": {"build": raw_script},
+                "dependencies": {"react": "^19.0.0", "private-lib": private_url, "vitest": "^2.0.0"},
+                "devDependencies": {},
+                "peerDependencies": {"react-dom": "^19.0.0"},
+                "optionalDependencies": {"fsevents": "^2.3.0"},
+            }
+        )
+        + "\n"
+    )
+    commit(root, "chore: move vitest to runtime dependencies")
+
+    # Verify legacy FORMAT=9 snapshot is flagged stale and refreshed.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(snapshots, "FORMAT", 9)
+        scan(project)
+    assert status(project)["state"] == "stale"
+    scan(project)
+
+    manifests = {item["path"]: item for item in report(project, kind="manifest")["items"]}
+    assert set(manifests) == {"package.json", "packages/web/package.json", "packages/ui/package.json"}
+
+    root_manifest = manifests["package.json"]
+    assert root_manifest["dependencies"] == ["fsevents", "private-lib", "react", "react-dom", "vitest"]
+    assert root_manifest["dependency_groups"] == {
+        "dependencies": ["private-lib", "react", "vitest"],
+        "peerDependencies": ["react-dom"],
+        "optionalDependencies": ["fsevents"],
+    }
+
+    web_manifest = manifests["packages/web/package.json"]
+    assert web_manifest["dependency_groups"] == {
+        "dependencies": ["@demo/ui", "helper-pkg"],
+        "devDependencies": ["eslint"],
+    }
+
+    ui_manifest = manifests["packages/ui/package.json"]
+    assert ui_manifest["dependency_groups"] == {
+        "peerDependencies": ["react"],
+        "optionalDependencies": ["canvas"],
+    }
+
+    # Verify private URL version specifiers are omitted in parsed dependency details.
+    from agentmemory.git_intelligence.source import analyze
+
+    parsed_root = analyze("package.json", (root / "package.json").read_bytes())
+    assert parsed_root["dependency_details"]["private-lib"] == {"constraint": "", "group": "runtime"}
+    assert parsed_root["dependency_details"]["react-dom"] == {"constraint": "^19.0.0", "group": "peer"}
+    assert parsed_root["dependency_details"]["fsevents"] == {"constraint": "^2.3.0", "group": "optional"}
+    parsed_web = analyze("packages/web/package.json", (root / "packages" / "web" / "package.json").read_bytes())
+    assert parsed_web["dependency_details"]["helper-pkg"] == {"constraint": "", "group": "runtime"}
+
+    # Group move must not be described as a removal.
+    dep_findings = [
+        item for item in report(project, kind="dependency")["items"] if item.get("dependency") == "vitest"
+    ]
+    assert any(
+        item.get("action") == "group_changed"
+        and item.get("old_group") == "dev"
+        and item.get("new_group") == "runtime"
+        and item.get("in_head_manifest") is True
+        for item in dep_findings
+    )
+    assert not any(
+        item.get("action") == "removed" or "Removed" in item.get("title", "")
+        for item in dep_findings
+    )
+
+    # Private URLs and raw scripts must not appear in findings or SQLite storage.
+    serialized = json.dumps(report(project)["items"])
+    db_bytes = project.database.read_bytes()
+    for forbidden in (private_url, tarball_url, raw_script):
+        assert forbidden not in serialized
+        assert forbidden.encode() not in db_bytes
+
+
 def test_lifecycle(project):
     assert status(project)["state"] == "empty"
     added = seed(project)

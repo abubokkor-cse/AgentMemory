@@ -39,6 +39,12 @@ agentmemory git branches --json
 
 Saved multi-branch indexing and automatic background branch scanning remain out of scope for this preview.
 
+## JavaScript dependency groups (source checkout)
+
+For committed `package.json` manifests, discovery retains the flat `dependencies` list for backwards compatibility and derives declaration sections in manifest findings under `dependency_groups` (`dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`) from normalized `dependency_details` (`runtime`, `dev`, `peer`, `optional`) without duplicating names in cached facts. Refresh older snapshots once with `agentmemory git scan` to populate the updated format.
+
+When a package moves between sections or changes multi-section membership (for example, `devDependencies` to `dependencies`, or `dependencies` + `peerDependencies` to `dependencies`) without leaving `package.json`, history records a `group_changed` observation (`old_group`/`new_group` alongside `old_groups`/`new_groups`) rather than a removal from the project. Limits: only standard semver/range syntax is retained in stored constraints (URLs, local/relative paths such as `./pkg` or `../pkg`, and VCS/file/workspace locators are omitted), raw `scripts` commands are never retained, and static declarations do not verify lockfile-resolved versions.
+
 ## RC4 pre-change reviews
 
 [Preflight and onboarding](preflight.md) reuse the saved scan. Refresh RC3 caches once. Query possible inverse changes with `agentmemory git findings --kind inverse`. An exact reversal is a historical observation with an inferred relationship. Only human review can promote it to a decision. Source checkouts after 0.1.0 also add read-only [Git Architecture](git-architecture.md) reports (`git architecture` and `git_architecture`) over the same saved scan.
