@@ -240,6 +240,114 @@ def test_js_dependency_groups_move_workspace_and_privacy(project, monkeypatch):
         assert forbidden.encode() not in db_bytes
 
 
+def test_js_125_dependency_manifest_stays_under_max_fact_bytes(project):
+    from agentmemory.git_intelligence.source import MAX_FACT_BYTES, analyze
+
+    root = project.directory
+    deps = {f"package-{i:03d}": "1.0.0" for i in range(125)}
+    raw = (json.dumps({"name": "large-manifest", "dependencies": deps}) + "\n").encode()
+    (root / "package.json").write_bytes(raw)
+    commit(root, "feat: add 125-dependency manifest")
+
+    parsed = analyze("package.json", raw)
+    assert "limitation" not in parsed
+    assert "dependency_groups" not in parsed
+    assert len(json.dumps({k: v for k, v in parsed.items() if k != "sha256"})) <= MAX_FACT_BYTES
+    assert len(parsed["dependencies"]) == 125
+
+    scan(project)
+    manifests = {item["path"]: item for item in report(project, kind="manifest")["items"]}
+    assert manifests["package.json"]["dependency_groups"] == {"dependencies": sorted(deps)}
+
+
+def test_js_multi_group_membership_and_strict_constraint_allowlist(project):
+    from agentmemory.git_intelligence.dependency_history import analyze_dependency_history
+    from agentmemory.git_intelligence.source import analyze
+
+    root = project.directory
+    (root / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "multi-group-demo",
+                "dependencies": {
+                    "react": "^19.0.0",
+                    "rel-dot": "./packages/local",
+                    "rel-parent": "../sibling-pkg",
+                    "abs-path": "/opt/local/pkg",
+                    "gh-short": "org/repo",
+                    "file-ref": "file:../local-lib",
+                    "ws-ref": "workspace:*",
+                    "range-ok": ">=1.0.0 <2.0.0",
+                    "or-range": "1.x || >=2.5.0",
+                },
+                "peerDependencies": {
+                    "react": "^19.0.0",
+                },
+            }
+        )
+        + "\n"
+    )
+    commit(root, "feat: declare react in both dependencies and peerDependencies")
+
+    # Verify strict constraint allowlist omits local paths and locators while preserving semver ranges.
+    parsed = analyze("package.json", (root / "package.json").read_bytes())
+    details = parsed["dependency_details"]
+    for omitted in ("rel-dot", "rel-parent", "abs-path", "gh-short", "file-ref", "ws-ref"):
+        assert details[omitted]["constraint"] == ""
+    assert details["range-ok"]["constraint"] == ">=1.0.0 <2.0.0"
+    assert details["or-range"]["constraint"] == "1.x || >=2.5.0"
+    assert details["react"] == {"constraint": "^19.0.0", "group": "runtime", "groups": ["runtime", "peer"]}
+
+    scan(project)
+    manifests_before = {item["path"]: item for item in report(project, kind="manifest")["items"]}
+    assert "react" in manifests_before["package.json"]["dependency_groups"]["dependencies"]
+    assert "react" in manifests_before["package.json"]["dependency_groups"]["peerDependencies"]
+
+    # Remove react from peerDependencies while keeping it in dependencies.
+    (root / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "multi-group-demo",
+                "dependencies": {
+                    "react": "^19.0.0",
+                    "range-ok": ">=1.0.0 <2.0.0",
+                    "or-range": "1.x || >=2.5.0",
+                },
+                "peerDependencies": {},
+            }
+        )
+        + "\n"
+    )
+    commit(root, "chore: drop react from peerDependencies")
+
+    scan(project)
+    manifests_after = {item["path"]: item for item in report(project, kind="manifest")["items"]}
+    assert "react" in manifests_after["package.json"]["dependency_groups"]["dependencies"]
+    assert "peerDependencies" not in manifests_after["package.json"]["dependency_groups"]
+
+    react_findings = [
+        item for item in report(project, kind="dependency")["items"] if item.get("dependency") == "react"
+    ]
+    assert any(
+        item.get("action") == "group_changed"
+        and item.get("old_group") == "runtime"
+        and item.get("new_group") == "runtime"
+        and item.get("old_groups") == ["runtime", "peer"]
+        and item.get("new_groups") == ["runtime"]
+        for item in react_findings
+    )
+
+    timeline = analyze_dependency_history(project, "react")
+    assert any(
+        item.get("event") == "group_changed"
+        and item.get("old_group") == "runtime"
+        and item.get("new_group") == "runtime"
+        and item.get("old_groups") == ["runtime", "peer"]
+        and item.get("new_groups") == ["runtime"]
+        for item in timeline["items"]
+    )
+
+
 def test_lifecycle(project):
     assert status(project)["state"] == "empty"
     added = seed(project)

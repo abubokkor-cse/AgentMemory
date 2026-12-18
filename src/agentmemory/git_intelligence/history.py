@@ -218,6 +218,13 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                         if current is None and current_det is None
                         else (dep in (current_det or {}) or dep in (current or set()))
                     )
+                    def _groups_of(info):
+                        raw = info.get("groups")
+                        if isinstance(raw, list) and raw:
+                            return list(raw)
+                        group = info.get("group")
+                        return [group] if isinstance(group, str) and group else []
+
                     if (old_info is None) != (new_info is None):
                         added = new_info is not None
                         extra = {
@@ -228,9 +235,11 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                         if old_info is not None:
                             extra["old_constraint"] = old_info["constraint"]
                             extra["old_group"] = old_info["group"]
+                            extra["old_groups"] = _groups_of(old_info)
                         if new_info is not None:
                             extra["new_constraint"] = new_info["constraint"]
                             extra["new_group"] = new_info["group"]
+                            extra["new_groups"] = _groups_of(new_info)
                         emit(
                             "dependency",
                             path,
@@ -246,11 +255,15 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                         continue
                     if old_info is None or new_info is None:
                         continue
-                    if old_info["group"] != new_info["group"]:
+                    old_groups = _groups_of(old_info)
+                    new_groups = _groups_of(new_info)
+                    if old_groups != new_groups:
+                        old_label = old_groups[0] if len(old_groups) == 1 else ", ".join(old_groups)
+                        new_label = new_groups[0] if len(new_groups) == 1 else ", ".join(new_groups)
                         emit(
                             "dependency",
                             path,
-                            f"Moved {dep} ({old_info['group']} -> {new_info['group']})",
+                            f"Moved {dep} ({old_label} -> {new_label})",
                             oid,
                             date=entry["date"],
                             old=f["old"],
@@ -261,6 +274,8 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                             constraint_scope="manifest_declared",
                             old_group=old_info["group"],
                             new_group=new_info["group"],
+                            old_groups=old_groups,
+                            new_groups=new_groups,
                             old_constraint=old_info["constraint"],
                             new_constraint=new_info["constraint"],
                             in_head_manifest=in_head,
@@ -285,6 +300,8 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                                 constraint_scope="manifest_declared",
                                 old_group=old_info["group"],
                                 new_group=new_info["group"],
+                                old_groups=old_groups,
+                                new_groups=new_groups,
                                 old_constraint=old_info["constraint"],
                                 new_constraint=new_info["constraint"],
                                 in_head_manifest=in_head,

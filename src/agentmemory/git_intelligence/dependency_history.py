@@ -283,7 +283,7 @@ def analyze_dependency_history(memory, dependency: str, *, budget: int | None = 
             "basis": row.get("basis", "observed"),
             "in_head_manifest": row.get("in_head_manifest"),
         }
-        for opt in ("old_constraint", "new_constraint", "old_group", "new_group"):
+        for opt in ("old_constraint", "new_constraint", "old_group", "new_group", "old_groups", "new_groups"):
             if row.get(opt) is not None:
                 event[opt] = row[opt]
         if linked_decisions:
