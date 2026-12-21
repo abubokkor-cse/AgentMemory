@@ -503,3 +503,147 @@ def test_guardrails_end_to_end_health_preflight_diff_and_mcp(tmp_path, monkeypat
     bad_diff = analyze_diff(dash, target="staged")
     bad_guardrails = [i for i in bad_diff["items"] if i.get("kind") == "guardrail"]
     assert any(g["rule"] == "no-py-redis" and g["outcome"] == "unknown" for g in bad_guardrails)
+
+
+def test_dependency_guardrail_groups_validation():
+    from agentmemory.plugins import loader
+
+    valid = (
+        'version = 2\nname = "no-prod-moment"\ntype = "guardrail"\n'
+        'description = "Block moment in production runtime dependencies."\n'
+        '[guardrail]\nkind = "dependency"\necosystem = "javascript"\n'
+        'dependency = "moment"\ngroups = ["dependencies"]\n'
+        'outcome = "violation"\nmessage = "Use date-fns in runtime dependencies."\n'
+    ).encode("utf-8")
+    parsed = loader.parse(valid)
+    assert parsed["guardrail"]["groups"] == ["dependencies"]
+
+    invalid_cases = [
+        'ecosystem = "javascript"\ngroups = []\n',
+        'ecosystem = "javascript"\ngroups = ["runtime"]\n',
+        'ecosystem = "javascript"\ngroups = ["dependencies", "dependencies"]\n',
+        'ecosystem = "javascript"\ngroups = "dependencies"\n',
+        'ecosystem = "python"\ngroups = ["dependencies"]\n',
+    ]
+    for snippet in invalid_cases:
+        bad = (
+            'version = 2\nname = "bad-groups"\ntype = "guardrail"\n'
+            'description = "Invalid groups."\n[guardrail]\nkind = "dependency"\n'
+            f'{snippet}dependency = "moment"\noutcome = "violation"\nmessage = "bad"\n'
+        ).encode("utf-8")
+        with pytest.raises(ValueError):
+            loader.parse(bad)
+
+
+def test_dependency_guardrail_groups_saved_scan_diff_and_legacy_unknown(tmp_path, monkeypatch):
+    import subprocess
+    from agentmemory.git_intelligence.preflight.diff_service import analyze_diff
+    from agentmemory.git_intelligence.service import scan
+    from agentmemory.project import resolve_git_project
+
+    monkeypatch.setattr(registry, "registry_path", lambda: tmp_path / "plugins.db")
+    repo = tmp_path / "npm-repo"
+    repo.mkdir()
+    git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    git("init")
+    git("config", "user.email", "dev@example.com")
+    git("config", "user.name", "Dev")
+
+    (repo / "package.json").write_text(
+        json.dumps({"name": "web", "devDependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "initial")
+
+    db_path = tmp_path / "memory.db"
+    git_scope = resolve_git_project(repo)
+    dash = Dashboard(repo, git_scope, db_path)
+    scope = scope_key(db_path, git_scope)
+    rule_toml = (
+        'version = 2\nname = "no-prod-moment"\ntype = "guardrail"\n'
+        'description = "Block moment in runtime dependencies."\n'
+        '[guardrail]\nkind = "dependency"\necosystem = "javascript"\n'
+        'dependency = "moment"\ngroups = ["dependencies"]\n'
+        'outcome = "violation"\nmessage = "Do not ship moment in production dependencies."\n'
+    ).encode("utf-8")
+    registry.change(scope, "install", data=rule_toml)
+    registry.change(scope, "enable", "no-prod-moment")
+
+    # 1. Saved scan with moment only in devDependencies must pass.
+    scan(dash)
+    health_dev = {c["code"]: c for c in analyze(dash)["checks"]}
+    assert health_dev["guardrail:no-prod-moment"]["outcome"] == "pass"
+
+    # 2. Moving moment from devDependencies -> dependencies in staged diff must trigger violation.
+    (repo / "package.json").write_text(
+        json.dumps({"name": "web", "dependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", "package.json")
+    diff_move = analyze_diff(dash, target="staged")
+    moved_guardrails = [i for i in diff_move["items"] if i.get("kind") == "guardrail"]
+    assert len(moved_guardrails) == 1
+    assert moved_guardrails[0]["rule"] == "no-prod-moment"
+    assert moved_guardrails[0]["outcome"] == "violation"
+
+    # 3. Committing moment in both dependencies + devDependencies triggers on saved scan.
+    (repo / "package.json").write_text(
+        json.dumps({"name": "web", "dependencies": {"moment": "^2.30.0"}, "devDependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", "package.json")
+    git("commit", "-m", "add moment to prod")
+    scan(dash)
+    health_both = {c["code"]: c for c in analyze(dash)["checks"]}
+    assert health_both["guardrail:no-prod-moment"]["outcome"] == "violation"
+
+    # 4. Reverse staged move: moment in dependencies at HEAD moved ONLY to devDependencies in index
+    # must NOT report the old production group as a violation of the proposed state.
+    (repo / "package.json").write_text(
+        json.dumps({"name": "web", "devDependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", "package.json")
+    diff_reverse = analyze_diff(dash, target="staged")
+    assert [i for i in diff_reverse["items"] if i.get("kind") == "guardrail"] == []
+
+    # 5. An unchanged manifest with moment in dependencies still triggers a violation when another
+    # manifest moves moment out to devDependencies.
+    (repo / "apps" / "other").mkdir(parents=True)
+    (repo / "apps" / "other" / "package.json").write_text(
+        json.dumps({"name": "other", "dependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", "apps/other/package.json")
+    git("commit", "-m", "move root to dev and add other prod moment")
+    # Put moment back in root dependencies at HEAD so both manifests violate before staging.
+    (repo / "package.json").write_text(
+        json.dumps({"name": "web", "dependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", "package.json")
+    git("commit", "-m", "both manifests use moment in prod")
+    scan(dash)
+    (repo / "package.json").write_text(
+        json.dumps({"name": "web", "devDependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", "package.json")
+    diff_unchanged = analyze_diff(dash, target="staged")
+    unchanged_guardrails = [i for i in diff_unchanged["items"] if i.get("kind") == "guardrail"]
+    assert len(unchanged_guardrails) == 1
+    assert unchanged_guardrails[0]["path"] == "apps/other/package.json"
+    assert unchanged_guardrails[0]["outcome"] == "violation"
+
+    # 6. Legacy snapshot missing dependency_details/dependency_groups returns explicit unknown (never false pass).
+    from agentmemory.plugins.guardrails import evaluate_guardrails
+
+    legacy_snapshot = {
+        "state": "current",
+        "head": "abc123",
+        "items": [{"kind": "manifest", "path": "package.json", "package": ".", "dependencies": ["lodash"]}],
+    }
+    legacy_res = evaluate_guardrails(dash, snapshot=legacy_snapshot, include_passing=True)
+    assert len(legacy_res) == 1
+    assert legacy_res[0]["outcome"] == "unknown"

@@ -88,7 +88,7 @@ def _project_checks(connection, memory, scope, checks):
         }[outcome]
         msg = finding["message"] if outcome in ("violation", "review_required", "info") else finding.get("reason", "No matches.")
         examples = [
-            [f"{m['source']} -> {m['target']}"] if "source" in m else [m["path"]]
+            [f"{m['source']} -> {m['target']}"] if "source" in m and "target" in m else [m["path"]]
             for m in finding.get("matches", [])[:50]
         ]
         check = dict(
