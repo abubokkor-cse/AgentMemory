@@ -110,7 +110,7 @@ def read_batch(reader, commits, prefix, exclude):
         )
 
 
-def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=None):
+def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=None, manifest_config_keys=None):
     frequency = Counter()
     counts = Counter()
     churn = Counter()
@@ -197,6 +197,34 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                     return None
                 return {} if not key.strip("0") else manifest_details.get((path, key))
 
+            def config_keys_for(key, path=path):
+                if manifest_config_keys is None:
+                    return None
+                return set() if not key.strip("0") else manifest_config_keys.get((path, key))
+
+            ecosystem = "python" if PurePosixPath(path).name == "pyproject.toml" else "javascript"
+            if manifest_config_keys is not None:
+                old_cfg, new_cfg = config_keys_for(f["old"]), config_keys_for(f["new"])
+                if old_cfg is None or new_cfg is None:
+                    gaps.add("Incomplete config key history")
+                else:
+                    current_cfg = manifest_config_keys.get((path, tree.get(path)))
+                    for cfg_key in sorted(old_cfg ^ new_cfg):
+                        added = cfg_key in new_cfg
+                        emit(
+                            "config_key",
+                            path,
+                            ("Added " if added else "Removed ") + cfg_key,
+                            oid,
+                            date=entry["date"],
+                            old=f["old"],
+                            new=f["new"],
+                            config_key=cfg_key,
+                            action="added" if added else "removed",
+                            ecosystem=ecosystem,
+                            in_head_manifest=None if current_cfg is None else cfg_key in current_cfg,
+                        )
+
             before, after = deps(f["old"]), deps(f["new"])
             if before is None or after is None:
                 gaps.add("Incomplete dependency history")
@@ -205,7 +233,6 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
             after_det = details_for(f["new"])
             current = manifests.get((path, tree.get(path)))
             current_det = details_for(tree.get(path) or "") if tree.get(path) else None
-            ecosystem = "python" if PurePosixPath(path).name == "pyproject.toml" else "javascript"
 
             if before_det is not None and after_det is not None:
                 from .dependency_history import classify_constraint_change
