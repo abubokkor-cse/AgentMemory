@@ -110,7 +110,17 @@ def read_batch(reader, commits, prefix, exclude):
         )
 
 
-def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=None, manifest_config_keys=None):
+def timeline(
+    records,
+    manifests,
+    tree,
+    emit,
+    gaps,
+    shallow,
+    manifest_details=None,
+    manifest_config_keys=None,
+    manifest_config_complete=None,
+):
     frequency = Counter()
     counts = Counter()
     churn = Counter()
@@ -202,15 +212,43 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                     return None
                 return set() if not key.strip("0") else manifest_config_keys.get((path, key))
 
+            def config_complete_for(key, path=path):
+                if not key.strip("0"):
+                    return True
+                if manifest_config_complete is None:
+                    return True
+                return bool(manifest_config_complete.get((path, key), False))
+
             ecosystem = "python" if PurePosixPath(path).name == "pyproject.toml" else "javascript"
             if manifest_config_keys is not None:
                 old_cfg, new_cfg = config_keys_for(f["old"]), config_keys_for(f["new"])
                 if old_cfg is None or new_cfg is None:
                     gaps.add("Incomplete config key history")
                 else:
-                    current_cfg = manifest_config_keys.get((path, tree.get(path)))
-                    for cfg_key in sorted(old_cfg ^ new_cfg):
-                        added = cfg_key in new_cfg
+                    old_complete = config_complete_for(f["old"])
+                    new_complete = config_complete_for(f["new"])
+                    if not old_complete or not new_complete:
+                        gaps.add("Incomplete config key history")
+                    head_blob = tree.get(path)
+                    current_cfg = manifest_config_keys.get((path, head_blob))
+                    current_complete = (
+                        True
+                        if manifest_config_complete is None
+                        else bool(manifest_config_complete.get((path, head_blob), False))
+                    )
+                    changes_to_emit = []
+                    if old_complete:
+                        changes_to_emit.extend((cfg_key, True) for cfg_key in sorted(new_cfg - old_cfg))
+                    if new_complete:
+                        changes_to_emit.extend((cfg_key, False) for cfg_key in sorted(old_cfg - new_cfg))
+                    changes_to_emit.sort(key=lambda pair: pair[0])
+                    for cfg_key, added in changes_to_emit:
+                        if current_cfg is None:
+                            in_head = None
+                        elif cfg_key in current_cfg:
+                            in_head = True
+                        else:
+                            in_head = False if current_complete else None
                         emit(
                             "config_key",
                             path,
@@ -222,7 +260,7 @@ def timeline(records, manifests, tree, emit, gaps, shallow, manifest_details=Non
                             config_key=cfg_key,
                             action="added" if added else "removed",
                             ecosystem=ecosystem,
-                            in_head_manifest=None if current_cfg is None else cfg_key in current_cfg,
+                            in_head_manifest=in_head,
                         )
 
             before, after = deps(f["old"]), deps(f["new"])

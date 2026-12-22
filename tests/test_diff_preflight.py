@@ -1261,3 +1261,88 @@ def test_config_key_cross_manifest_separation_and_incomplete_coverage(project):
     assert malformed["diff_coverage"]["complete"] is False
     assert "invalid_json" in malformed["diff_coverage"]["reasons"]
 
+
+def test_config_key_truncation_never_emits_false_removal_or_reintroduction(project):
+    root = project.directory
+    base_scripts = {f"k{i:03d}": "x" for i in range(200)}
+    (root / "package.json").write_text(
+        json.dumps({"name": "demo", "scripts": base_scripts}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    commit(root, "feat: add 200 scripts k000..k199")
+
+    # Adding 'aaa' pushes 'k199' past the 200-key cap, even though k199 never left.
+    with_aaa = {"aaa": "x", **base_scripts}
+    (root / "package.json").write_text(
+        json.dumps({"name": "demo", "scripts": with_aaa}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    commit(root, "feat: add aaa script")
+    scan(project)
+
+    # No historical removal of scripts.k199 may be recorded because the new side was truncated.
+    saved = saved_report(project, agents=True)
+    removed_k199 = [
+        row
+        for row in saved.get("items", [])
+        if row.get("kind") == "config_key"
+        and row.get("action") == "removed"
+        and row.get("config_key") == "scripts.k199"
+    ]
+    assert removed_k199 == []
+
+    # Staging only the deletion of 'aaa' must not emit a false config_key warning for k199.
+    (root / "package.json").write_text(
+        json.dumps({"name": "demo", "scripts": base_scripts}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    git(root, "add", "package.json")
+    staged = analyze_diff(project, target="staged")
+    cfg_warnings = [
+        item for item in _items(staged, "reintroduced_change") if item.get("signal") == "config_key"
+    ]
+    assert cfg_warnings == []
+    assert staged["diff_coverage"]["complete"] is False
+    assert "truncated_config_keys" in staged["diff_coverage"]["reasons"]
+
+
+def test_config_key_quoted_dotted_toml_key_distinct_from_nested_table(project):
+    root = project.directory
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n[tool.demo]\n"foo.bar" = 1\n',
+        encoding="utf-8",
+    )
+    commit(root, "feat: add quoted dotted key foo.bar")
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n[tool.demo]\n',
+        encoding="utf-8",
+    )
+    commit(root, "chore: remove quoted dotted key foo.bar")
+    scan(project)
+
+    # Staging nested unquoted foo.bar = 1 is a distinct path from literal "foo.bar" = 1.
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n[tool.demo]\nfoo.bar = 1\n',
+        encoding="utf-8",
+    )
+    git(root, "add", "pyproject.toml")
+    nested = analyze_diff(project, target="staged")
+    assert [
+        item for item in _items(nested, "reintroduced_change") if item.get("signal") == "config_key"
+    ] == []
+
+    # Control: staging the exact same quoted literal key "foo.bar" = 1 DOES trigger a warning.
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n[tool.demo]\n"foo.bar" = 1\n',
+        encoding="utf-8",
+    )
+    git(root, "add", "pyproject.toml")
+    same_key = analyze_diff(project, target="staged")
+    cfg_warnings = [
+        item for item in _items(same_key, "reintroduced_change") if item.get("signal") == "config_key"
+    ]
+    assert len(cfg_warnings) == 1
+    assert cfg_warnings[0]["config_key"] == 'tool.demo."foo.bar"'
+    assert cfg_warnings[0]["basis"] == "observed"
+
+

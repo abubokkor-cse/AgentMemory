@@ -526,8 +526,10 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
                         }
                     )
             else:
-                added_cfg = sorted(new_cfg_keys - old_cfg_keys)
-                removed_cfg = sorted(old_cfg_keys - new_cfg_keys)
+                old_cfg_complete = not (old_cfg_filtered or old_cfg_truncated)
+                new_cfg_complete = not (new_cfg_filtered or new_cfg_truncated)
+                added_cfg = sorted(new_cfg_keys - old_cfg_keys) if old_cfg_complete else []
+                removed_cfg = sorted(old_cfg_keys - new_cfg_keys) if new_cfg_complete else []
                 if added_cfg or removed_cfg:
                     cfg_delta = {
                         "path": path if new_is_manifest else previous,

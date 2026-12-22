@@ -250,6 +250,11 @@ def scan(memory, *, cancel=None, **kwargs):
             for k, v in facts.items()
             if "config_keys" in v
         }
+        manifest_config_complete = {
+            k: not bool(v.get("truncated_config_keys") or v.get("filtered_config_keys"))
+            for k, v in facts.items()
+            if "config_keys" in v
+        }
         rows = {}
 
         def emit(kind, path, title, commit=None, basis="observed", **data):
@@ -284,6 +289,7 @@ def scan(memory, *, cancel=None, **kwargs):
             shallow,
             manifest_details=manifest_details,
             manifest_config_keys=manifest_config_keys,
+            manifest_config_complete=manifest_config_complete,
         )
         if shallow:
             reader.gaps.add("Shallow history")

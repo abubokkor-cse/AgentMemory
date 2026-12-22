@@ -439,6 +439,11 @@ def _valid_config_segment(segment):
     return bool(safe(segment, MAX_CONFIG_SEGMENT_CHARS))
 
 
+def _format_config_segment(segment):
+    """Preserve segment boundaries when a literal config key segment contains a dot."""
+    return f'"{segment}"' if "." in segment else segment
+
+
 def _collect_config_keys(prefix, obj, out, *, depth, max_depth):
     """Collect bounded dotted config key names (never values) from a mapping."""
     filtered = 0
@@ -448,7 +453,8 @@ def _collect_config_keys(prefix, obj, out, *, depth, max_depth):
         if not _valid_config_segment(raw_key):
             filtered += 1
             continue
-        path = f"{prefix}.{raw_key}" if prefix else raw_key
+        seg = _format_config_segment(raw_key)
+        path = f"{prefix}.{seg}" if prefix else seg
         if isinstance(value, dict) and depth < max_depth:
             if not value:
                 out.add(path)
@@ -483,7 +489,7 @@ def parse_python_config_keys(doc):
             if not _valid_config_segment(raw_key):
                 filtered += 1
                 continue
-            key_path = f"project.{raw_key}"
+            key_path = f"project.{_format_config_segment(raw_key)}"
             if isinstance(value, dict):
                 if not value:
                     keys.add(key_path)
@@ -520,7 +526,7 @@ def parse_javascript_config_keys(doc):
             if not _valid_config_segment(raw_key):
                 filtered += 1
                 continue
-            keys.add(f"{section}.{raw_key}")
+            keys.add(f"{section}.{_format_config_segment(raw_key)}")
     for key in _JS_SCALAR_CONFIG_KEYS:
         if key in doc:
             keys.add(key)
@@ -565,10 +571,16 @@ def _attach_config_keys(result, config_keys, filtered, truncated):
         candidate["limitation"] = f"{existing} {msg}" if existing else msg
     if len(json.dumps(candidate)) <= MAX_FACT_BYTES:
         result.update(candidate)
-    elif len(json.dumps(dict(result, config_keys=kept))) <= MAX_FACT_BYTES:
-        result["config_keys"] = kept
-    elif base_size <= MAX_FACT_BYTES:
-        return
+    else:
+        minimal = dict(result, config_keys=kept)
+        if filtered:
+            minimal["filtered_config_keys"] = filtered
+        if truncated:
+            minimal["truncated_config_keys"] = truncated
+        if len(json.dumps(minimal)) <= MAX_FACT_BYTES:
+            result.update(minimal)
+        elif base_size <= MAX_FACT_BYTES:
+            return
 
 
 def _add_script_commands(result, scripts):
