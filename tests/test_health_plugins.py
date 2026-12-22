@@ -647,3 +647,64 @@ def test_dependency_guardrail_groups_saved_scan_diff_and_legacy_unknown(tmp_path
     legacy_res = evaluate_guardrails(dash, snapshot=legacy_snapshot, include_passing=True)
     assert len(legacy_res) == 1
     assert legacy_res[0]["outcome"] == "unknown"
+
+
+def test_dependency_guardrail_groups_pure_git_mv_matches_post_commit_scan(tmp_path, monkeypatch):
+    import subprocess
+    from agentmemory.git_intelligence.preflight.diff_service import analyze_diff
+    from agentmemory.git_intelligence.service import scan
+    from agentmemory.project import resolve_git_project
+
+    monkeypatch.setattr(registry, "registry_path", lambda: tmp_path / "plugins.db")
+    repo = tmp_path / "mv-repo"
+    repo.mkdir()
+    git = lambda *args: subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    git("init")
+    git("config", "user.email", "dev@example.com")
+    git("config", "user.name", "Dev")
+
+    (repo / "apps" / "tool").mkdir(parents=True)
+    (repo / "apps" / "tool" / "package.json").write_text(
+        json.dumps({"name": "tool", "dependencies": {"moment": "^2.30.0"}}) + "\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "initial tool manifest")
+
+    db_path = tmp_path / "memory.db"
+    git_scope = resolve_git_project(repo)
+    dash = Dashboard(repo, git_scope, db_path)
+    scope = scope_key(db_path, git_scope)
+    rule_toml = (
+        'version = 2\nname = "no-web-prod-moment"\ntype = "guardrail"\n'
+        'description = "Block moment in apps/web production dependencies."\n'
+        '[guardrail]\nkind = "dependency"\necosystem = "javascript"\n'
+        'package = "apps/web"\ndependency = "moment"\ngroups = ["dependencies"]\n'
+        'outcome = "violation"\nmessage = "Do not ship moment in apps/web."\n'
+    ).encode("utf-8")
+    registry.change(scope, "install", data=rule_toml)
+    registry.change(scope, "enable", "no-web-prod-moment")
+
+    # Direction 1: pure git mv apps/tool -> apps/web must flag violation in staged diff, matching post-commit scan.
+    scan(dash)
+    git("mv", "apps/tool", "apps/web")
+    staged_in = analyze_diff(dash, target="staged")
+    staged_in_guardrails = [i for i in staged_in["items"] if i.get("kind") == "guardrail"]
+    assert len(staged_in_guardrails) == 1
+    assert staged_in_guardrails[0]["path"] == "apps/web/package.json"
+    assert staged_in_guardrails[0]["outcome"] == "violation"
+
+    git("commit", "-m", "move tool to web")
+    scan(dash)
+    health_in = {c["code"]: c for c in analyze(dash)["checks"]}
+    assert health_in["guardrail:no-web-prod-moment"]["outcome"] == "violation"
+
+    # Direction 2: pure git mv apps/web -> apps/tool must clear violation in staged diff, matching post-commit scan.
+    git("mv", "apps/web", "apps/tool")
+    staged_out = analyze_diff(dash, target="staged")
+    assert [i for i in staged_out["items"] if i.get("kind") == "guardrail"] == []
+
+    git("commit", "-m", "move web back to tool")
+    scan(dash)
+    health_out = {c["code"]: c for c in analyze(dash)["checks"]}
+    assert health_out["guardrail:no-web-prod-moment"]["outcome"] == "pass"

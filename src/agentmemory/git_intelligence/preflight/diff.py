@@ -632,7 +632,8 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
                     group_changes.append(
                         {"dependency": new_deps[norm], "old_groups": og, "new_groups": ng}
                     )
-        if added_norms or removed_norms or group_changes:
+        renamed_manifest = previous != path and old_is_manifest and new_is_manifest
+        if added_norms or removed_norms or group_changes or renamed_manifest:
             delta: dict = {
                 "path": path if new_is_manifest else previous,
                 "ecosystem": ecosystem,
@@ -643,8 +644,9 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
                 delta["new_groups"] = {new_deps[n]: new_groups[n] for n in new_deps if n in new_groups}
             if group_changes:
                 delta["group_changes"] = group_changes
-            if previous != path and old_is_manifest and new_is_manifest:
+            if renamed_manifest:
                 delta["previous_path"] = previous
+                delta["new_dependencies"] = sorted(new_deps.values())
             dep_deltas.append(delta)
 
     if manifests_seen == 0:

@@ -147,9 +147,10 @@ def evaluate_guardrails(
                 rule_groups = set(rule.get("groups") or ())
                 matched_paths: list[dict] = []
                 cleared_in_diff: set[tuple[str, str]] = set()
+                replaced_manifest_paths: set[str] = set()
                 missing_group_metadata = False
 
-                # 1. Check live diff manifest additions and group moves first when called from diff preflight.
+                # 1. Check live diff manifest additions, group moves, and renames first when called from diff preflight.
                 if diff_deltas is not None:
                     for delta in diff_deltas:
                         eco = delta.get("ecosystem", "")
@@ -159,6 +160,10 @@ def evaluate_guardrails(
                             continue
                         mpath = delta.get("path", "")
                         prev_mpath = delta.get("previous_path", "")
+                        # A successfully parsed rename removes the manifest from its old path regardless
+                        # of whether the destination package matches this rule's package scope.
+                        if prev_mpath:
+                            replaced_manifest_paths.add(prev_mpath)
                         pkg = "/".join(mpath.split("/")[:-1]) or "."
                         if not _package_matches(rule_pkg, pkg):
                             continue
@@ -168,7 +173,13 @@ def evaluate_guardrails(
                                 cleared_in_diff.add((mpath, removed_dep.strip().lower()))
                                 if prev_mpath:
                                     cleared_in_diff.add((prev_mpath, removed_dep.strip().lower()))
-                        for added_dep in delta.get("added", []):
+                        # On a rename, evaluate the full proposed manifest under its destination package scope.
+                        candidate_deps = (
+                            delta.get("new_dependencies")
+                            if prev_mpath and isinstance(delta.get("new_dependencies"), list)
+                            else delta.get("added", [])
+                        )
+                        for added_dep in candidate_deps:
                             if not _dep_matches(rule_dep, added_dep, eco):
                                 continue
                             if rule_groups:
@@ -178,17 +189,18 @@ def evaluate_guardrails(
                                 dep_secs = set(delta_new_groups.get(added_dep, ()))
                                 if not (dep_secs & rule_groups):
                                     continue
-                                matched_paths.append(
-                                    {
-                                        "path": mpath,
-                                        "package": pkg,
-                                        "ecosystem": eco,
-                                        "dependency": added_dep,
-                                        "groups": sorted(dep_secs & rule_groups),
-                                        "source": "diff",
-                                    }
-                                )
-                            else:
+                                if not any(m["path"] == mpath and m["dependency"] == added_dep for m in matched_paths):
+                                    matched_paths.append(
+                                        {
+                                            "path": mpath,
+                                            "package": pkg,
+                                            "ecosystem": eco,
+                                            "dependency": added_dep,
+                                            "groups": sorted(dep_secs & rule_groups),
+                                            "source": "diff",
+                                        }
+                                    )
+                            elif not any(m["path"] == mpath and m["dependency"] == added_dep for m in matched_paths):
                                 matched_paths.append(
                                     {"path": mpath, "package": pkg, "ecosystem": eco, "dependency": added_dep, "source": "diff"}
                                 )
@@ -221,6 +233,8 @@ def evaluate_guardrails(
                         if row.get("kind") != "manifest":
                             continue
                         mpath = row.get("path", "")
+                        if mpath in replaced_manifest_paths:
+                            continue
                         if files is not None and diff_deltas is None and mpath not in files:
                             continue
                         eco = "python" if mpath.endswith("pyproject.toml") else "javascript"
