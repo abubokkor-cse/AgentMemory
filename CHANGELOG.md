@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 0.4.0
+
+- Add an isolated Redis revert demo, Dashboard quick-start guidance and read-only project status with JSON output.
+- Recognize older isolated uvx registrations, preview or apply a version-only upgrade and refuse disabled or custom entries.
+- Add setup removal (#167), copyable finding paths (#158), batched portable exports (#164) and guardrail exit codes (#166).
+- Explain search and preflight ranking (#168) and flag reintroduced manifest configuration keys (#172). Refresh saved Git scans for format 12.
+- Update the locked PyYAML and Typer versions (#174, #175).
+
 ## [v0.3.1](https://github.com/emirhannavdar/AgentMemory/releases/tag/v0.3.1) - 2026-12-19
 
 - Add a privacy-safe `agentmemory export --json` summary for scripts, including portable bundle counts and digest (#145, PR #157 by `@k48561276-a11y`).

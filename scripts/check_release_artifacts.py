@@ -187,6 +187,11 @@ def check_install(uv: str, artifact: Path, python: str) -> None:
         assert len(staged) == 1 and staged[0]["change"] == "Staged addition", preview
         assert staged[0]["imports"] == ["redis"], preview
         print("PASS: staged preview uses the index after a working copy edit", flush=True)
+        summary = json.loads(run([cli, "status", "--json"], project, env))
+        assert summary["decisions"] == 1 and summary["scanned_commits"] == 1, summary
+        assert "reintroduced dependency" in run([cli, "demo"], project, env)
+        assert json.loads(run([cli, "status", "--json"], project, env)) == summary
+        print("PASS: status and disposable Redis demo", flush=True)
         rule = project / "rule.toml"
         rule.write_text('''version=2
 name="review"

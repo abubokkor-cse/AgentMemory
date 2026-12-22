@@ -135,6 +135,9 @@ def test_git_intelligence(browser_page, tmp_path):
 def test_quick_start_and_agents(browser_page):
     page = browser_page
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.get_by_role("button", name="Copy demo command").click()
+    assert page.evaluate("navigator.clipboard.readText()") == "agentmemory demo --dashboard"
+    assert "First active decision saved" in page.inner_text(".onboarding")
     page.click('.onboarding button:text("Skip")')
     page.reload()
     page.wait_for_selector(".stats")
@@ -507,3 +510,26 @@ def test_copy_path_in_finding_details(browser_page, tmp_path):
             invalid_path,
         )
         assert page.get_by_role("button", name="Copy path").count() == 0
+
+
+def test_demo_review_and_decision(browser_page, tmp_path):
+    from agentmemory.demo import prepare
+
+    home = tmp_path / "sample"
+    home.mkdir()
+    sample = prepare(home)
+    page = browser_page
+    with LocalServer(sample, 0) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            page.set_viewport_size({"width": 375, "height": 820})
+            page.goto(f"http://{server.host}/#{server.token}")
+            page.get_by_text("Redis is staged again").wait_for()
+            assert sample.demo in page.inner_text(".onboarding")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.locator(".onboarding").get_by_text("View decision", exact=True).click()
+            page.get_by_text("Keep the catalog on SQLite", exact=True).first.wait_for()
+        finally:
+            server.shutdown()
+            thread.join()

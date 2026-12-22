@@ -381,10 +381,27 @@ def test_setup_remove_refuses_symlink_config(tmp_path):
     target = tmp_path / "outside.json"
     original = json.dumps({"mcpServers": {"agentmemory": {"command": "x"}}}).encode("utf-8")
     target.write_bytes(original)
-    config = root / CONFIG_PATHS["claude"]
-    config.symlink_to(target)
+    client = "claude"
+    config = root / CONFIG_PATHS[client]
+    try:
+        config.symlink_to(target)
+    except OSError as error:
+        if sys.platform != "win32" or error.winerror != 1314:
+            raise
+        # Windows can deny file symlinks without Developer Mode. Exercise a
+        # real redirected config directory instead of skipping the protection.
+        import _winapi
 
-    result = CliRunner().invoke(app, ["setup", "--client", "claude", "--worktree", str(root), "--remove"])
+        client = "cursor"
+        config = root / CONFIG_PATHS[client]
+        outside = tmp_path / "redirected"
+        outside.mkdir()
+        target = outside / config.name
+        target.write_bytes(original)
+        _winapi.CreateJunction(str(outside), str(config.parent))
+        assert config.parent.is_junction()
+
+    result = CliRunner().invoke(app, ["setup", "--client", client, "--worktree", str(root), "--remove"])
     assert result.exit_code == 1
     assert "redirected" in result.output
     assert target.read_bytes() == original

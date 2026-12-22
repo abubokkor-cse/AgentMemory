@@ -4,7 +4,9 @@ from ._cli.backup import backup, restore
 from ._cli.cleanup import cleanup
 from ._cli.dashboard import dashboard
 from ._cli.decisions import add, get, history, update
+from ._cli.demo import demo
 from ._cli.doctor import doctor
+from ._cli.status import status
 from ._cli.export import export, import_memory
 from ._cli.health import health
 from ._cli.git_analysis import git
@@ -28,7 +30,7 @@ def main() -> None:
 
 for command in (
     add, get, update, history, archive, unarchive, purge,
-    backup, restore, conflicts, semantic_setup, search, doctor, setup, dashboard,
+    backup, restore, conflicts, semantic_setup, search, doctor, demo, status, setup, dashboard,
     error_add, error_search, error_update, error_delete, similar, export, cleanup, health,
 ):
     app.command()(command)

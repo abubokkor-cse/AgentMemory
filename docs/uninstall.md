@@ -2,9 +2,12 @@
 
 Close the project's coding-agent sessions first. Remove only the AgentMemory entry from the configuration used for that project.
 
+With 0.4.0 or a source checkout, preview `agentmemory setup --client codex --remove --dry-run` in the target project. Omit `--dry-run` to remove the entry. Substitute the client you use. Setup preserves sibling servers and leaves the memory database in place.
+
 | Client | Entry added by AgentMemory setup |
 | --- | --- |
 | Codex | The `[mcp_servers.agentmemory]` section in the target worktree's `.codex/config.toml` |
+| VS Code | `servers.agentmemory` in the target worktree’s `.vscode/mcp.json` |
 | Cursor | The `agentmemory` key inside `mcpServers` in the target worktree's `.cursor/mcp.json` |
 | Claude Code | The `agentmemory` key inside `mcpServers` in the target worktree's `.mcp.json` |
 

@@ -23,7 +23,7 @@ def dashboard(
 ):
     """Explore project memory on this computer. Press Ctrl+C to stop."""
     memory = Dashboard(
-        Path.cwd(), _project_scope(project), (db or default_database_path()).resolve(), db is None
+        Path.cwd().resolve(strict=True), _project_scope(project), (db or default_database_path()).resolve(), db is None
     )
     try:
         server = LocalServer(memory, port)

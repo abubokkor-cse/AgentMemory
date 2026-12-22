@@ -12,6 +12,12 @@ Before your first saved conversation, AgentMemory scans local Git history to fla
 
 **[New in 0.3.1](https://github.com/emirhannavdar/AgentMemory/releases/tag/v0.3.1)** · Portable exports now check import limits before writing. Add `--json` to get [record counts and a checksum](docs/database-backup.md#export-summaries-031) without printing your decisions.
 
+### Try the 0.4.0 source preview
+
+From a checkout of this repository, run `uv run --locked agentmemory demo --dashboard`. A disposable Git project stages Redis after a revert. Inspect the warning, the removal commit and the linked SQLite decision. For terminal output only, omit `--dashboard`. [First run, status and safe MCP upgrades](docs/first-run.md)
+
+The published installation examples below target 0.3.1. The source preview uses Git snapshot format 12. Refresh older scans once per worktree.
+
 ### 30-second overview
 
 | Capability | What it gives your coding agent | Availability |

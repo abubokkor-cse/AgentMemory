@@ -15,10 +15,12 @@ from ..client_config import (
     worktree_root,
 )
 from ..diagnostics import installation_checks
+from ..project import ProjectResolutionError
 from ..embedding_model import SemanticSearchError, download_model
 from ..project import default_database_path
 from .context import DatabaseOption
 from .doctor import report_checks
+from .upgrade import upgrade_uvx
 
 
 class Client(str, Enum):
@@ -44,14 +46,23 @@ def setup(
     semantic: bool = typer.Option(False, "--semantic", help="Prepare and verify the optional local model."),
     uvx: bool = typer.Option(False, "--uvx", help="Register MCP via uvx with isolated Python startup."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview the resolved registration without writing files."),
+    upgrade: bool = typer.Option(False, "--upgrade", help="Update only an existing --uvx version pin."),
     remove: bool = typer.Option(False, "--remove", help="Remove AgentMemory's MCP registration for this client."),
 ) -> None:
     """Set up a worktree's MCP registration and run local diagnostics."""
+    if upgrade and (not uvx or remove or semantic):
+        typer.echo("Use --upgrade with --uvx and without --remove or --semantic.", err=True)
+        raise typer.Exit(2)
     if remove and (semantic or uvx):
         typer.echo("Cannot combine --remove with --semantic or --uvx.", err=True)
         raise typer.Exit(code=2)
     try:
         root = worktree_root(worktree)
+        if upgrade:
+            typer.echo(upgrade_uvx(client.value, root, db, preview=dry_run))
+            if not dry_run:
+                typer.echo("Restart the client and verify the connection in a new session.")
+            return
         if remove:
             if dry_run:
                 config, would_remove = preview_client_removal(client.value, root)
@@ -86,7 +97,13 @@ def setup(
 
         report_checks(installation_checks(root, database, semantic=semantic, mcp=True))
         config, changed = register_client(client.value, root, command, arguments)
-    except (SetupError, SemanticSearchError, OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, ProjectResolutionError) as error:
+        if upgrade:
+            typer.echo("Cannot safely upgrade the local registration. Check its format and permissions.", err=True)
+        else:
+            typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except (SetupError, SemanticSearchError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from error
 

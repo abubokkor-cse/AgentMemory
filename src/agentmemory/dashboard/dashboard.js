@@ -10,6 +10,7 @@ const params = new URLSearchParams(filters);
 let view = params.get("view") || "Overview";
 let page = Math.max(0, parseInt(params.get("page")) || 0);
 let groups = {};
+let demoFinding;
 let preferences;
 let revision = 0;
 let generation = 0;
@@ -57,6 +58,7 @@ async function load() {
       $("#sort").value = ["new","old","priority","title"].includes(params.get("sort")) ? params.get("sort") : data.settings.sort;
     }
     $("#crumb").textContent = data.project;
+    demoFinding = data.demo;
     preferences = data.settings;
     $("#project").textContent = data.project;
     const decisions = data.decisions.map(item => ({

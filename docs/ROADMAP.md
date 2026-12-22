@@ -1,5 +1,11 @@
 # Roadmap
 
+## 0.4.0 candidate
+
+- [First run](first-run.md) covers a disposable Git demo, read-only project status and MCP registration upgrades.
+- The candidate includes export batching, registration removal, relative path copying, ranking explanations, guardrail exit codes and manifest key reintroduction checks.
+- Remaining release work includes hosted three-platform verification, TestPyPI, GitHub Release, PyPI and MCP Registry publication.
+
 ## Current stable track (`0.3.1`)
 
 - **Previous stable releases:** `0.1.0` (local SQLite/FTS5 memory, checkpoints, Memory Health, TOML plugins, Git Intelligence, 12 stdio MCP tools — [PROJECT_STATUS.md](PROJECT_STATUS.md#stable-release-010)) and `0.2.0` (Historical Risk, Git Architecture, Git Diff Preflight + V1 reintroduction checks, CLI byte budgets, Official MCP Registry, 14 stdio MCP tools — [PROJECT_STATUS.md](PROJECT_STATUS.md#stable-release-020)).

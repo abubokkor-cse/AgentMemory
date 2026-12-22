@@ -55,6 +55,7 @@ class Dashboard:
     scope: GitProject | str
     database: Path
     create_parent: bool = False
+    demo: str | None = None
 
     def check_binding(self):
         if isinstance(self.scope, GitProject) and resolve_git_project(self.directory) != self.scope:
@@ -68,6 +69,8 @@ class Dashboard:
         self.check_binding()
         name = self.scope if isinstance(self.scope, str) else Path(self.scope.common_dir).parent.name
         result = dict(project=name, decisions=[], sessions=[], errors=[])
+        if self.demo:
+            result["demo"] = self.demo
         if not history_id and not similar_id:
             try:
                 settings = preferences(scope_key(self.database, self.scope))

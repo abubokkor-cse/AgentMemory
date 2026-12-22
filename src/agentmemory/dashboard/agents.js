@@ -6,6 +6,7 @@ const registrations = {
   database:["Different database", "This entry targets another store. Review it before switching.", "warning"],
   worktree:["Different worktree", "The recorded launch directory differs. Linked worktrees may still share memory.", "warning"],
   legacy:["Legacy launcher", "Run setup with the original installation to enable isolated Python startup.", "warning"],
+  outdated:["Older uvx version", "Preview the upgrade, then remove --dry-run to apply it.", "warning"],
   custom:["Custom settings", "The command, interpreter or options could not be verified. Review them locally."],
   invalid:["Cannot verify", "The file is invalid, inaccessible, too large or redirected. Inspect it locally.", "warning"]
 };
@@ -22,17 +23,47 @@ function quickStart() {
   };
   const row = element("div","","sectionTitle");
   row.append(heading,skip);
+  if (demoFinding) {
+    heading.textContent = "Redis is staged again";
+    const actions = element("div","","actions");
+    actions.append(jump("discovery","Review Git history","primary"),jump("Decisions","View decision"));
+    panel.append(row,element("p",demoFinding),
+      element("p","This is the staged check from demo startup. Open Timeline in Git Intelligence to inspect the revert. Press Ctrl+C in the terminal to discard this project.","meta"),actions);
+    return panel;
+  }
+  const progress = element("p","Checking local setup…","meta");
+  progress.setAttribute("role","status");
   const list = element("ol");
   for (const step of [
-    "Check which project and SQLite file are open.",
-    "For Git projects, review agent registrations and copy setup commands as needed.",
-    "After setup, reload your client and ask it to search memory before saving a decision."
+    "Check your project and database in Agents.",
+    "Select Discover this project, then Scan project.",
+    "Reload your client after setup."
   ]) list.append(element("li",step));
   const go = jump("agents","View agents","primary");
   go.onclick = () => { remember("started","yes"); navigate("agents"); };
   const actions = element("div","","actions");
   actions.append(go,jump("discovery","Discover this project"));
-  panel.append(row,list,actions);
+  const saved = groups.Decisions.length > 0;
+  list.append(element("li", saved ? "First active decision saved. Check its title from a new session." :
+    "Save a decision. Look it up in a new session."));
+  const decisions = jump("Decisions",saved ? "View decisions" : "Start a decision");
+  const demo = copyAnalysis("Copy demo command",() => "agentmemory demo --dashboard",actions);
+  actions.append(decisions,demo);
+  api("agents").then(info => {
+    if (!info.worktree) {
+      progress.textContent = "Named project. Git scans and project MCP setup require a Git worktree.";
+      actions.replaceChildren(decisions,demo);
+      list.replaceChildren(element("li","Check the project name and database file."),
+        element("li","Save a decision and look it up from the CLI with the same --project."));
+      return;
+    }
+    const registered = info.clients.some(client => client.state === "matched");
+    const completed = Number(saved) + Number(registered);
+    const note = registered ? "Registration matches. Verify it in your client." :
+      "You can use the CLI without a registered agent.";
+    progress.textContent = completed + " of 2 ready (decision and registration). " + note;
+  }).catch(() => { progress.textContent = "Open Agents to check your project configuration."; });
+  panel.append(row,progress,list,element("p","Try the Redis example in a separate terminal. It uses temporary data.","meta"),actions);
   return panel;
 }
 
@@ -85,7 +116,7 @@ function agentRow(item) {
   const title = element("h3",clientLabels[item.client]);
   title.append(element("span",label,"status " + (style || "")));
   text.append(title,element("p",note,"meta"));
-  row.append(text,copyAction("Copy setup",item.command));
+  row.append(text,copyAction(item.state === "outdated" ? "Copy preview" : "Copy setup",item.command));
   return row;
 }
 

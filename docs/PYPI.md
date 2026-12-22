@@ -9,21 +9,21 @@ Linked worktrees share saved memory. Each worktree has its own Git scan. Indepen
 Use Python 3.12 or newer, Git, and [uv](https://docs.astral.sh/uv/) or a persistent virtual environment.
 
 ```sh
-uv tool install agentmemory-local==0.3.1
+uv tool install agentmemory-local==0.4.0
 agentmemory doctor --mcp
 ```
 
 Or with pip in a dedicated virtual environment:
 
 ```sh
-python -m pip install agentmemory-local==0.3.1
+python -m pip install agentmemory-local==0.4.0
 agentmemory doctor --mcp
 ```
 
 You can also launch the read/write MCP server directly with `uvx`:
 
 ```sh
-uvx --no-config agentmemory-local==0.3.1 --worktree /absolute/path/to/your/git-worktree
+uvx --no-config agentmemory-local==0.4.0 --worktree /absolute/path/to/your/git-worktree
 ```
 
 Run the diagnostic and the following commands in the Git worktree you want to inspect.
@@ -44,9 +44,23 @@ agentmemory git onboarding
 agentmemory dashboard
 ```
 
-The scan stores observations from committed code locally (`FORMAT = 11`; when upgrading from `0.2.0`, run `agentmemory git scan` once to refresh saved scans — saved decisions, Error Memory, and backups are preserved). The default window can miss older changes. A dependency change or revert tells you what changed, not why; review the commit before recording a decision. Diff preflight inspects staged, working-tree, or `--base <ref>` edits without persisting raw diff hunks or reading untracked files.
+The scan stores observations from committed code locally (`FORMAT = 12`; when upgrading from 0.3.1 or earlier, run `agentmemory git scan` once to refresh saved scans — saved decisions, Error Memory, and backups are preserved). The default window can miss older changes. A dependency change or revert tells you what changed, not why; review the commit before recording a decision. Diff preflight inspects staged, working-tree, or `--base <ref>` edits without persisting raw diff hunks or reading untracked files.
 
-## New in 0.3.1
+## New in 0.4.0
+
+Run the disposable Redis example with Python 3.12+ and Git. No Redis service or agent account is needed.
+
+    agentmemory demo
+    agentmemory demo --dashboard
+
+Use Ctrl+C to discard the example. In your own Git project, run
+`agentmemory status --json` for counts and local registration states. To update a
+previous isolated uvx registration, preview `agentmemory setup --client codex --uvx --upgrade --dry-run`,
+then omit `--dry-run` to apply it. Restart the client. The existing database path is preserved.
+
+Git preflight can flag a removed manifest key when it reappears. Try `agentmemory git preflight --staged --explain` or `agentmemory search --query cache --explain --json` to inspect ranking. Use `--fail-on-violation` on preflight or health to exit with code 3 for guardrail violations.
+
+## Included since 0.3.1
 
 Use `agentmemory export --format portable --output bundle.json --json` to get a machine-readable summary. Validate the file at its destination with `agentmemory import bundle.json --dry-run`. Portable exports enforce the same record, field and UTF-8 limits as imports. Conflicting export modes fail before any file is created.
 
@@ -60,7 +74,7 @@ Use `agentmemory export --format portable --output bundle.json --json` to get a 
 
 ## Connect an agent
 
-Run `agentmemory setup --client codex` (or `claude` / `cursor` / `vscode`; add `--uvx` for `uvx` launch mode) in the target worktree. Restart your client and approve the project server if prompted. The `0.3.1` local MCP server exposes **16 tools** (`0.2.0` exposed 14), including nine read-only Git tools (`git_overview`, `git_findings`, `git_explain`, `git_onboarding`, `git_preflight`, `git_diff_preflight`, `git_architecture`, `git_architecture_diff`, and `git_dependency_history`) alongside decision, error, and session checkpoint tools. Try asking your agent:
+Run `agentmemory setup --client codex` (or `claude` / `cursor` / `vscode`; add `--uvx` for `uvx` launch mode) in the target worktree. Restart your client and approve the project server if prompted. The `0.4.0` local MCP server exposes **16 tools** (`0.2.0` exposed 14), including nine read-only Git tools (`git_overview`, `git_findings`, `git_explain`, `git_onboarding`, `git_preflight`, `git_diff_preflight`, `git_architecture`, `git_architecture_diff`, and `git_dependency_history`) alongside decision, error, and session checkpoint tools. Try asking your agent:
 
 > Before editing, run git_diff_preflight on my staged changes and check saved Git findings for Redis. Cite the commit and manifest if available. If there is no evidence, say so. Do not save a decision.
 

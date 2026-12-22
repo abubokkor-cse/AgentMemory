@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+from ._mcp.binding import entry_problem
 from .project import ProjectResolutionError, run_git
 
 
@@ -67,8 +68,7 @@ def _server_config(
         entry = servers[SERVER_NAME]
         if (
             isinstance(entry, dict) and entry.get("command") == command
-            and entry.get("enabled", True) is True and entry.get("type", "stdio") == "stdio"
-            and "url" not in entry
+            and entry_problem(entry) is None
         ):
             if entry.get("args") == args:
                 return None

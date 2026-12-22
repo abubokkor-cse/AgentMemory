@@ -2,6 +2,12 @@
 
 Updated **2026-12-19**. Current stable PyPI & Official MCP Registry release **0.3.1** (`16` MCP tools, snapshot `FORMAT = 11`). Phase 2 host validation continues.
 
+## Local 0.4.0 candidate
+
+[First run](first-run.md) · [Release notes](RELEASE_NOTES.md) · [Publication checklist](stable-release-checklist.md)
+
+The candidate adds a disposable Redis demo, project status, isolated uvx pin upgrades and the merged community changes listed in the changelog. It still exposes 16 MCP tools. Git snapshot format 12 requires a new scan per worktree. Hosted validation and publication are pending.
+
 ## Stable release 0.3.1
 
 [PyPI](https://pypi.org/project/agentmemory-local/0.3.1/) · [Release and checksums](https://github.com/emirhannavdar/AgentMemory/releases/tag/v0.3.1) · [TestPyPI](https://test.pypi.org/project/agentmemory-local/0.3.1/) · [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.emirhannavdar%2Fagentmemory/versions/0.3.1)

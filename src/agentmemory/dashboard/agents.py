@@ -49,8 +49,10 @@ def agent_summary(memory: Dashboard) -> dict:
     for client in CONFIG_PATHS:
         state = registration(client, root, memory.database)
         command = f"agentmemory setup --client {client} --worktree {_quote(root)}"
-        if not default or not memory.create_parent:
+        if not default or (not memory.create_parent and state != "outdated"):
             command += " --db " + _quote(memory.database)
+        if state == "outdated":
+            command += " --uvx --upgrade --dry-run"
         result["clients"].append(dict(client=client, state=state, command=command))
     return result
 
