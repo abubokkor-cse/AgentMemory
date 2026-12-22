@@ -1,8 +1,42 @@
+import json
+import subprocess
+
+import pytest
+
+from agentmemory.dashboard.data import Dashboard
+from agentmemory.git_intelligence import snapshots
+from agentmemory.git_intelligence.architecture.service import analyze
 from agentmemory.git_intelligence.js_imports import (
     MAX_FACT_BYTES,
     parse_tsconfig_aliases,
     resolve_ts_alias_targets,
 )
+from agentmemory.git_intelligence.service import scan
+from agentmemory.project import resolve_git_project
+
+
+def _git(root, *args):
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _put(root, rel_path, content):
+    full = root / rel_path
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text(content, encoding="utf-8")
+
+
+def _commit(root, msg):
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", msg)
+
+
+def _by_kind(report, kind):
+    return [item for item in report.get("items", []) if item.get("kind") == kind]
 
 
 def test_parse_tsconfig_jsonc_and_resolve_aliases():
@@ -30,7 +64,7 @@ def test_parse_tsconfig_jsonc_and_resolve_aliases():
         "src/components/index.tsx": ".",
     }
     resolved = resolve_ts_alias_targets(
-        ["@/lib/auth", "~utils", "@/components", "src/lib/auth", "./local"],
+        ["@/lib/auth", "~utils", "@/components", "src/lib/auth", "@acme/sdk", "./local"],
         parsed,
         ".",
         js_packages,
@@ -40,6 +74,36 @@ def test_parse_tsconfig_jsonc_and_resolve_aliases():
         ("~utils", ["src/shared/utils.ts"]),
         ("@/components", ["src/components/index.tsx"]),
         ("src/lib/auth", ["src/lib/auth.ts"]),
+    ]
+
+
+def test_overlapping_wildcard_most_specific_match_wins():
+    tsconfig_text = json.dumps(
+        {
+            "compilerOptions": {
+                "baseUrl": ".",
+                "paths": {
+                    "@/*": ["src/*"],
+                    "@/components/*": ["src/ui/*"],
+                },
+            }
+        }
+    )
+    parsed = parse_tsconfig_aliases("tsconfig.json", tsconfig_text)
+    js_packages = {
+        "src/components/button.ts": ".",
+        "src/ui/button.ts": ".",
+        "src/lib/date.ts": ".",
+    }
+    resolved = resolve_ts_alias_targets(
+        ["@/components/button", "@/lib/date"],
+        parsed,
+        ".",
+        js_packages,
+    )
+    assert resolved == [
+        ("@/components/button", ["src/ui/button.ts"]),
+        ("@/lib/date", ["src/lib/date.ts"]),
     ]
 
 
@@ -54,3 +118,96 @@ def test_parse_tsconfig_rejects_escape_and_reports_limitations():
     oversized = " " * (MAX_FACT_BYTES + 10)
     assert "exceeds size limit" in parse_tsconfig_aliases("tsconfig.json", oversized)["limitation"]
     assert "Malformed" in parse_tsconfig_aliases("tsconfig.json", "{broken")["limitation"]
+
+
+@pytest.fixture
+def ts_project(tmp_path):
+    root = tmp_path / "ts-repo"
+    root.mkdir()
+    _git(root, "init")
+    _git(root, "config", "user.email", "dev@example.com")
+    _git(root, "config", "user.name", "Dev")
+    scope = resolve_git_project(root)
+    return Dashboard(root, scope, tmp_path / "memory.db")
+
+
+def test_e2e_scan_and_architecture_tsconfig_cycle_external_scope_and_wildcard(ts_project, monkeypatch):
+    root = ts_project.directory
+    _put(
+        root,
+        "package.json",
+        json.dumps({"name": "web", "dependencies": {"@acme/sdk": "^1.0.0"}}) + "\n",
+    )
+    _put(
+        root,
+        "tsconfig.json",
+        """{
+          // Committed JSONC tsconfig with overlapping wildcards
+          "compilerOptions": {
+            "baseUrl": ".",
+            "paths": {
+              "@/*": ["src/*",],
+              "@/components/*": ["src/ui/*",],
+            },
+          },
+        }
+        """,
+    )
+    _put(
+        root,
+        "src/a.ts",
+        "import { b } from '@/b';\n"
+        "import { sdk } from '@acme/sdk';\n"
+        "import { Button } from '@/components/button';\n"
+        "export const a = () => [b, sdk, Button];\n",
+    )
+    _put(root, "src/b.ts", "import { a } from '@/a';\nexport const b = () => a;\n")
+    _put(root, "src/ui/button.ts", "export const Button = 'ui-button';\n")
+    _put(root, "src/components/button.ts", "export const Button = 'fallback-button';\n")
+    _commit(root, "feat: add tsconfig alias cycle and overlapping wildcard")
+
+    scan(ts_project)
+    report = analyze(ts_project)
+    assert report["state"] == "current"
+
+    edges = {(e["source"], e["target"]): e for e in _by_kind(report, "module_edge")}
+    assert ("src/a.ts", "src/b.ts") in edges
+    assert ("src/b.ts", "src/a.ts") in edges
+    assert edges[("src/a.ts", "src/b.ts")]["via"] == "tsconfig_alias"
+    assert edges[("src/b.ts", "src/a.ts")]["via"] == "tsconfig_alias"
+
+    # Overlapping wildcard resolves @/components/button to src/ui/button.ts, not src/components/button.ts.
+    assert ("src/a.ts", "src/ui/button.ts") in edges
+    assert ("src/a.ts", "src/components/button.ts") not in edges
+
+    # End-to-end cycle detection through @/a and @/b.
+    assert report["summary"]["has_cycles"] is True
+    mod_cycles = [c for c in _by_kind(report, "cycle") if c["scope"] == "module"]
+    assert any(set(c["nodes"]) == {"src/a.ts", "src/b.ts"} for c in mod_cycles)
+
+    # Unmatched scoped npm import @acme/sdk stays external (not unresolved and no internal edge).
+    unresolved = [u for u in _by_kind(report, "unresolved") if u["scope"] == "module"]
+    assert all(u["target"] != "@acme/sdk" for u in unresolved)
+
+    # Legacy FORMAT = 12 snapshot is flagged stale under FORMAT = 13 without mutating the DB on read.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(snapshots, "FORMAT", 12)
+        scan(ts_project)
+    before = ts_project.database.read_bytes()
+    assert analyze(ts_project)["state"] == "stale"
+    assert ts_project.database.read_bytes() == before
+
+    # Invalid/unsupported tsconfig.json propagates incomplete coverage in scan and architecture.
+    _put(root, "tsconfig.json", '{"extends": "./base.json", "compilerOptions": {"paths": {"@/*": ["src/*"]}}}\n')
+    _commit(root, "chore: add unsupported extends to tsconfig")
+    scan(ts_project)
+    partial_extends = analyze(ts_project)
+    assert partial_extends["state"] == "partial"
+    assert partial_extends["summary"]["cycles_incomplete"] is True
+
+    _put(root, "tsconfig.json", "{ malformed json")
+    _commit(root, "chore: break tsconfig json")
+    scan(ts_project)
+    partial_broken = analyze(ts_project)
+    assert partial_broken["state"] == "partial"
+    assert partial_broken["summary"]["cycles_incomplete"] is True

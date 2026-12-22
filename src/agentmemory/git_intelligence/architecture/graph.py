@@ -6,7 +6,11 @@ import sys
 
 from packaging.utils import canonicalize_name
 
-from ..js_imports import resolve_js_relative_targets
+from ..js_imports import (
+    rebase_tsconfig_aliases,
+    resolve_js_relative_targets,
+    resolve_ts_alias_targets,
+)
 from ..python_imports import relative_targets
 
 SUPPORTED_LANGUAGES = {"Python", "JavaScript", "TypeScript"}
@@ -273,6 +277,8 @@ def build_graph(
     modules_by_path: dict[str, dict] = {}
     python_packages: dict[str, str] = {}
     js_packages: dict[str, str] = {}
+    tsconfigs_by_dir: dict[str, dict] = {}
+    tsconfig_limited_packages: set[str] = set()
     all_current_paths: set[str] = set()
     unsupported_languages: set[str] = set()
     has_js_ts_modules = False
@@ -282,6 +288,16 @@ def build_graph(
             all_current_paths.add(path)
         language = row.get("language", "Other")
         pkg_root = row.get("package") or "."
+        if PurePosixPath(path).name == "tsconfig.json" and row["kind"] == "file":
+            raw_aliases = row.get("tsconfig_aliases")
+            row_lim = row.get("limitation", "")
+            if isinstance(raw_aliases, dict):
+                rebased = rebase_tsconfig_aliases(path, raw_aliases, existing_limitation=row_lim)
+                tsconfigs_by_dir[str(PurePosixPath(path).parent)] = rebased
+                if rebased.get("limitation"):
+                    tsconfig_limited_packages.add(pkg_root)
+            elif row_lim:
+                tsconfig_limited_packages.add(pkg_root)
         if language == "Python":
             python_packages[path] = pkg_root
         elif language in {"JavaScript", "TypeScript"}:
@@ -418,6 +434,17 @@ def build_graph(
     stdlib_names = sys.stdlib_module_names | {"__future__"}
     root_deps = declared_deps.get(".", set())
 
+    def _tsconfig_for_module(file_path: str, pkg_root: str) -> dict | None:
+        cur = PurePosixPath(file_path).parent
+        while True:
+            cur_str = str(cur)
+            if cur_str in tsconfigs_by_dir:
+                return tsconfigs_by_dir[cur_str]
+            if cur_str == pkg_root or cur_str == ".":
+                break
+            cur = cur.parent
+        return tsconfigs_by_dir.get(".")
+
     for path in sorted(modules_by_path):
         mod = modules_by_path[path]
         pkg = mod["package"]
@@ -458,6 +485,43 @@ def build_graph(
                         "commit": mod["commit"],
                     }
                 )
+            ts_cfg = _tsconfig_for_module(path, pkg)
+            if ts_cfg is not None:
+                if ts_cfg.get("limitation"):
+                    tsconfig_limited_packages.add(pkg)
+                for spec, matches in resolve_ts_alias_targets(mod["imports"], ts_cfg, pkg, js_packages):
+                    if len(matches) == 1:
+                        target = matches[0]
+                        if target != path and target in modules_by_path:
+                            edge_key = (path, target, spec)
+                            if edge_key not in seen_mod_edges:
+                                seen_mod_edges.add(edge_key)
+                                module_edges.append(
+                                    {
+                                        "kind": "module_edge",
+                                        "package": pkg,
+                                        "source": path,
+                                        "target": target,
+                                        "module": spec,
+                                        "via": "tsconfig_alias",
+                                        "basis": "inferred",
+                                        "commit": mod["commit"],
+                                    }
+                                )
+                        continue
+                    unresolved.append(
+                        {
+                            "kind": "unresolved",
+                            "scope": "module",
+                            "package": pkg,
+                            "path": path,
+                            "target": spec,
+                            "reason": "Ambiguous tsconfig alias import matches multiple files",
+                            "candidates": matches,
+                            "basis": "inferred",
+                            "commit": mod["commit"],
+                        }
+                    )
             continue
         if mod["language"] != "Python":
             continue
@@ -621,17 +685,20 @@ def build_graph(
         pkg_rejected = any(
             m["rejected_imports"] or m["rejected_relative_imports"] for m in modules_by_pkg[pkg]
         )
+        pkg_tsconfig_limited = pkg in tsconfig_limited_packages
         mod_reasons = list(mod_cycle_info["reasons"])
         if pkg_truncated and "import_limit" not in mod_reasons:
             mod_reasons.append("import_limit")
         if pkg_rejected and "rejected_import" not in mod_reasons:
             mod_reasons.append("rejected_import")
+        if pkg_tsconfig_limited and "tsconfig_limitation" not in mod_reasons:
+            mod_reasons.append("tsconfig_limitation")
         module_cycle_stats[pkg] = {
             "has_cycles": mod_cycle_info["has_cycles"],
             "cyclic_components": mod_cycle_info["cyclic_components"],
             "cyclic_nodes": len(mod_cycle_info["cyclic_nodes"]),
             "listed": len(mod_cycle_info["cycles"]),
-            "incomplete": mod_cycle_info["incomplete"] or pkg_truncated or pkg_rejected,
+            "incomplete": mod_cycle_info["incomplete"] or pkg_truncated or pkg_rejected or pkg_tsconfig_limited,
             "reasons": sorted(mod_reasons),
         }
         for seq in mod_cycle_info["cycles"]:
@@ -700,7 +767,7 @@ def build_graph(
             or mod["rejected_relative_imports"]
             or mod["limitation"]
         )
-    }
+    } | tsconfig_limited_packages
 
     for path, mod in modules_by_path.items():
         mod["in_degree"] = mod_in[path]

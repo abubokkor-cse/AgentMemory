@@ -1,4 +1,4 @@
-"""Bounded, zero-execution static relative import parser and resolver for JS/TS files."""
+"""Bounded, zero-execution static relative and tsconfig alias import parser/resolver for JS/TS files."""
 
 import json
 import re
@@ -15,6 +15,7 @@ _ESM_TS_FALLBACK = {
     ".mjs": (".ts",),
     ".cjs": (".ts",),
 }
+MAX_JS_IMPORTS = 60
 MAX_JS_RELATIVE_IMPORTS = 60
 MAX_JS_SPEC_CHARS = 240
 MAX_JS_SEGMENT_CHARS = 64
@@ -116,59 +117,128 @@ def _valid_relative_specifier(spec: str) -> bool:
     return all(len(part) <= MAX_JS_SEGMENT_CHARS and bool(safe(part, MAX_JS_SEGMENT_CHARS)) for part in parts)
 
 
+def _valid_non_relative_segment(part: str, index: int) -> bool:
+    if not part or len(part) > MAX_JS_SEGMENT_CHARS:
+        return False
+    if index == 0 and part == "@":
+        return True
+    if index == 0 and part.startswith("@"):
+        return bool(safe(part[1:], MAX_JS_SEGMENT_CHARS))
+    return bool(safe(part, MAX_JS_SEGMENT_CHARS))
+
+
+def _valid_non_relative_specifier(spec: str) -> bool:
+    if (
+        not isinstance(spec, str)
+        or not 0 < len(spec) <= MAX_JS_SPEC_CHARS
+        or not spec.isprintable()
+        or spec.startswith(("/", "\\"))
+        or any(ch in spec for ch in ("\0", "?", "\\", " ", "\t"))
+        or "://" in spec
+    ):
+        return False
+    try:
+        reject_secrets(spec)
+    except SecretDetectedError:
+        return False
+    parts = [part for part in spec.split("/") if part]
+    if not parts or len(parts) > MAX_JS_SEGMENTS:
+        return False
+    return all(_valid_non_relative_segment(part, idx) for idx, part in enumerate(parts))
+
+
 def js_source(text: str) -> dict:
-    """Extract bounded static relative imports/exports/require() from JS/TS source."""
+    """Extract bounded static relative and non-relative imports/exports/require() from JS/TS source."""
     if text.count("\n") > 15000 or len(text) > 192000:
         raise ValueError
     cleaned = _strip_comments_and_templates(text)
-    raw_specs: set[str] = set()
+    raw_relative: set[str] = set()
+    raw_non_relative: set[str] = set()
     for pattern in (_FROM_RE, _SIDE_EFFECT_RE, _REQUIRE_RE):
         for match in pattern.finditer(cleaned):
             spec = match.group("spec")
             if _is_relative_specifier(spec):
-                raw_specs.add(spec)
+                raw_relative.add(spec)
+            else:
+                raw_non_relative.add(spec)
 
-    valid_specs: list[str] = []
+    valid_relative: list[str] = []
     rejected_relative = 0
-    for spec in sorted(raw_specs):
+    for spec in sorted(raw_relative):
         if _valid_relative_specifier(spec):
-            valid_specs.append(spec)
+            valid_relative.append(spec)
         else:
             rejected_relative += 1
 
-    base_overhead = len(json.dumps({"relative_imports": []})) + _FACT_METADATA_RESERVE
+    valid_non_relative: list[str] = []
+    rejected_imports = 0
+    for spec in sorted(raw_non_relative):
+        if _valid_non_relative_specifier(spec):
+            valid_non_relative.append(spec)
+        else:
+            rejected_imports += 1
+
+    base_overhead = len(json.dumps({"imports": [], "relative_imports": []})) + _FACT_METADATA_RESERVE
     remaining = MAX_FACT_BYTES - base_overhead
-    kept: list[str] = []
+
+    kept_relative: list[str] = []
     truncated_relative = 0
-    for index, spec in enumerate(valid_specs):
-        if len(kept) == MAX_JS_RELATIVE_IMPORTS:
-            truncated_relative += len(valid_specs) - index
+    for index, spec in enumerate(valid_relative):
+        if len(kept_relative) == MAX_JS_RELATIVE_IMPORTS:
+            truncated_relative += len(valid_relative) - index
             break
         cost = len(json.dumps(spec)) + 2
         if cost > remaining:
             truncated_relative += 1
             continue
         remaining -= cost
-        kept.append(spec)
+        kept_relative.append(spec)
+
+    kept_imports: list[str] = []
+    truncated_imports = 0
+    for index, spec in enumerate(valid_non_relative):
+        if len(kept_imports) == MAX_JS_IMPORTS:
+            truncated_imports += len(valid_non_relative) - index
+            break
+        cost = len(json.dumps(spec)) + 2
+        if cost > remaining:
+            truncated_imports += 1
+            continue
+        remaining -= cost
+        kept_imports.append(spec)
 
     facts: dict = {}
-    if kept:
-        facts["relative_imports"] = kept
+    if kept_imports:
+        facts["imports"] = kept_imports
+    if kept_relative:
+        facts["relative_imports"] = kept_relative
+    if truncated_imports:
+        facts["truncated_imports"] = truncated_imports
     if truncated_relative:
         facts["truncated_relative_imports"] = truncated_relative
+    if rejected_imports:
+        facts["rejected_imports"] = rejected_imports
     if rejected_relative:
         facts["rejected_relative_imports"] = rejected_relative
-    if truncated_relative and rejected_relative:
-        facts["limitation"] = (
-            f"Incomplete JS/TS imports: omitted {truncated_relative} relative (limit) and "
-            f"{rejected_relative} relative (unsupported or rejected) JS/TS imports."
-        )
-    elif truncated_relative:
-        facts["limitation"] = f"Import limit reached: omitted {truncated_relative} relative JS/TS imports."
-    elif rejected_relative:
-        facts["limitation"] = (
-            f"Unsupported or rejected JS/TS imports: omitted {rejected_relative} relative JS/TS imports."
-        )
+
+    notes: list[str] = []
+    if truncated_relative:
+        notes.append(f"{truncated_relative} relative (limit)")
+    if truncated_imports:
+        notes.append(f"{truncated_imports} non-relative (limit)")
+    if rejected_relative:
+        notes.append(f"{rejected_relative} relative (unsupported or rejected)")
+    if rejected_imports:
+        notes.append(f"{rejected_imports} non-relative (unsupported or rejected)")
+    if notes:
+        if len(notes) == 1 and truncated_relative:
+            facts["limitation"] = f"Import limit reached: omitted {truncated_relative} relative JS/TS imports."
+        elif len(notes) == 1 and rejected_relative:
+            facts["limitation"] = (
+                f"Unsupported or rejected JS/TS imports: omitted {rejected_relative} relative JS/TS imports."
+            )
+        else:
+            facts["limitation"] = "Incomplete JS/TS imports: omitted " + " and ".join(notes) + " JS/TS imports."
     return facts
 
 
@@ -237,6 +307,7 @@ def resolve_js_relative_targets(
 
 
 MAX_TSCONFIG_ALIASES = 64
+MAX_TSCONFIG_TARGETS_PER_ALIAS = 8
 
 
 def _strip_jsonc_trailing_commas(text: str) -> str:
@@ -297,17 +368,63 @@ def _safe_repo_path(base_dir: str, raw_target: str) -> str | None:
     return "/".join(parts) if parts else "."
 
 
-def parse_tsconfig_aliases(tsconfig_path: str, raw_text: str) -> dict:
-    """Parse committed tsconfig.json baseUrl and paths aliases read-only with strict bounds."""
+def _valid_tsconfig_pattern(pattern: str) -> bool:
+    if (
+        not isinstance(pattern, str)
+        or not 0 < len(pattern) <= MAX_JS_SPEC_CHARS
+        or not pattern.isprintable()
+        or pattern.count("*") > 1
+        or any(ch in pattern for ch in ("\0", "\\", " ", "\t"))
+        or "://" in pattern
+    ):
+        return False
+    try:
+        reject_secrets(pattern)
+    except SecretDetectedError:
+        return False
+    return True
+
+
+def _valid_raw_target(raw_target: str) -> bool:
+    if (
+        not isinstance(raw_target, str)
+        or not 0 < len(raw_target.strip()) <= MAX_JS_SPEC_CHARS
+        or not raw_target.isprintable()
+        or raw_target.count("*") > 1
+        or raw_target.startswith(("/", "\\"))
+        or (len(raw_target) >= 2 and raw_target[1] == ":" and raw_target[0].isalpha())
+        or "\\" in raw_target
+        or "\0" in raw_target
+        or "://" in raw_target
+    ):
+        return False
+    try:
+        reject_secrets(raw_target)
+    except SecretDetectedError:
+        return False
+    return True
+
+
+def tsconfig_source(raw_text: str) -> dict:
+    """Parse a committed tsconfig.json blob into path-independent alias facts for blob caching."""
     if len(raw_text.encode("utf-8")) > MAX_FACT_BYTES:
-        return {"base_url": None, "paths": {}, "limitation": "tsconfig.json exceeds size limit."}
+        return {
+            "tsconfig_aliases": {"base_url": None, "paths": {}},
+            "limitation": "tsconfig.json exceeds size limit.",
+        }
     cleaned = _strip_jsonc_trailing_commas(_strip_comments_and_templates(raw_text))
     try:
         doc = json.loads(cleaned)
     except json.JSONDecodeError:
-        return {"base_url": None, "paths": {}, "limitation": "Malformed tsconfig.json."}
+        return {
+            "tsconfig_aliases": {"base_url": None, "paths": {}},
+            "limitation": "Malformed tsconfig.json.",
+        }
     if not isinstance(doc, dict):
-        return {"base_url": None, "paths": {}, "limitation": "tsconfig.json must be a JSON object."}
+        return {
+            "tsconfig_aliases": {"base_url": None, "paths": {}},
+            "limitation": "tsconfig.json must be a JSON object.",
+        }
 
     limitations: list[str] = []
     if "extends" in doc:
@@ -317,13 +434,57 @@ def parse_tsconfig_aliases(tsconfig_path: str, raw_text: str) -> dict:
     if opts is None:
         opts = {}
     if not isinstance(opts, dict):
-        return {"base_url": None, "paths": {}, "limitation": "Invalid compilerOptions in tsconfig.json."}
-
-    tsconfig_dir = str(PurePosixPath(tsconfig_path).parent)
-    base_dir = "" if tsconfig_dir == "." else tsconfig_dir
+        return {
+            "tsconfig_aliases": {"base_url": None, "paths": {}},
+            "limitation": "Invalid compilerOptions in tsconfig.json.",
+        }
 
     base_url: str | None = None
-    raw_base = opts.get("baseUrl")
+    if "baseUrl" in opts:
+        raw_base = opts.get("baseUrl")
+        if not isinstance(raw_base, str) or not _valid_raw_target(raw_base) or "*" in raw_base:
+            limitations.append("Rejected baseUrl escaping repository root or using an invalid path.")
+        else:
+            base_url = raw_base.strip()
+
+    aliases: dict[str, list[str]] = {}
+    if "paths" in opts:
+        raw_paths = opts.get("paths")
+        if not isinstance(raw_paths, dict):
+            limitations.append("Invalid compilerOptions.paths in tsconfig.json.")
+        else:
+            for pattern, targets in sorted(raw_paths.items()):
+                if len(aliases) >= MAX_TSCONFIG_ALIASES:
+                    limitations.append(f"Alias cap reached ({MAX_TSCONFIG_ALIASES}); remaining paths omitted.")
+                    break
+                if not _valid_tsconfig_pattern(pattern) or not isinstance(targets, list):
+                    limitations.append("Ignored unsupported tsconfig.json paths entry.")
+                    continue
+                kept_targets: list[str] = []
+                for target in targets[:MAX_TSCONFIG_TARGETS_PER_ALIAS]:
+                    if not isinstance(target, str) or not _valid_raw_target(target):
+                        limitations.append(f"Rejected invalid path target for {pattern}.")
+                        continue
+                    kept_targets.append(target.strip())
+                if len(targets) > MAX_TSCONFIG_TARGETS_PER_ALIAS:
+                    limitations.append(f"Target cap reached for {pattern}; extra targets omitted.")
+                if kept_targets:
+                    aliases[pattern] = kept_targets
+
+    result: dict = {"tsconfig_aliases": {"base_url": base_url, "paths": aliases}}
+    if limitations:
+        result["limitation"] = " ".join(dict.fromkeys(limitations))
+    return result
+
+
+def rebase_tsconfig_aliases(tsconfig_path: str, raw_aliases: dict, *, existing_limitation: str = "") -> dict:
+    """Rebase cached path-independent tsconfig aliases against a specific tsconfig.json path."""
+    tsconfig_dir = str(PurePosixPath(tsconfig_path).parent)
+    base_dir = "" if tsconfig_dir == "." else tsconfig_dir
+    limitations: list[str] = [existing_limitation] if existing_limitation else []
+
+    base_url: str | None = None
+    raw_base = raw_aliases.get("base_url")
     if isinstance(raw_base, str):
         safe_base = _safe_repo_path(base_dir, raw_base)
         if safe_base is None:
@@ -331,41 +492,53 @@ def parse_tsconfig_aliases(tsconfig_path: str, raw_text: str) -> dict:
         else:
             base_url = safe_base
 
-    raw_paths = opts.get("paths")
-    aliases: dict[str, list[str]] = {}
-    if isinstance(raw_paths, dict):
-        target_root = "" if (base_url in (None, ".")) else base_url
-        if base_url is None:
-            target_root = base_dir
-        for pattern, targets in sorted(raw_paths.items()):
-            if len(aliases) >= MAX_TSCONFIG_ALIASES:
-                limitations.append(f"Alias cap reached ({MAX_TSCONFIG_ALIASES}); remaining paths omitted.")
-                break
-            if not isinstance(pattern, str) or not pattern or not isinstance(targets, list):
-                continue
-            resolved_targets: list[str] = []
-            for target in targets:
-                if not isinstance(target, str):
-                    continue
-                if target.endswith("/*"):
-                    safe_dir = _safe_repo_path(target_root, target[:-2])
-                    if safe_dir is None:
-                        limitations.append(f"Rejected path target escaping repository root for {pattern}.")
-                        continue
-                    resolved_targets.append(f"{safe_dir}/*" if safe_dir != "." else "*")
-                else:
-                    safe_file = _safe_repo_path(target_root, target)
-                    if safe_file is None:
-                        limitations.append(f"Rejected path target escaping repository root for {pattern}.")
-                        continue
-                    resolved_targets.append(safe_file)
-            if resolved_targets:
-                aliases[pattern] = resolved_targets
+    target_root = "" if base_url in (None, ".") else base_url
+    if base_url is None:
+        target_root = base_dir
 
-    result: dict = {"base_url": base_url, "paths": aliases}
+    aliases: dict[str, list[str]] = {}
+    for pattern, targets in sorted((raw_aliases.get("paths") or {}).items()):
+        if not isinstance(pattern, str) or not isinstance(targets, list):
+            continue
+        resolved_targets: list[str] = []
+        for target in targets:
+            if not isinstance(target, str):
+                continue
+            if "*" in target:
+                t_pre, t_suf = target.split("*", 1)
+                dir_part = t_pre[:-1] if t_pre.endswith("/") else t_pre
+                safe_dir = _safe_repo_path(target_root, dir_part or ".")
+                if safe_dir is None:
+                    limitations.append(f"Rejected path target escaping repository root for {pattern}.")
+                    continue
+                if t_pre.endswith("/"):
+                    rebased = f"{safe_dir}/*{t_suf}" if safe_dir != "." else f"*{t_suf}"
+                else:
+                    rebased = f"{safe_dir}*{t_suf}" if safe_dir != "." else f"*{t_suf}"
+                resolved_targets.append(rebased)
+            else:
+                safe_file = _safe_repo_path(target_root, target)
+                if safe_file is None:
+                    limitations.append(f"Rejected path target escaping repository root for {pattern}.")
+                    continue
+                resolved_targets.append(safe_file)
+        if resolved_targets:
+            aliases[pattern] = resolved_targets
+
+    out: dict = {"base_url": base_url, "paths": aliases}
     if limitations:
-        result["limitation"] = " ".join(limitations)
-    return result
+        out["limitation"] = " ".join(dict.fromkeys(limitations))
+    return out
+
+
+def parse_tsconfig_aliases(tsconfig_path: str, raw_text: str) -> dict:
+    """Parse committed tsconfig.json baseUrl and paths aliases read-only with strict bounds."""
+    fact = tsconfig_source(raw_text)
+    return rebase_tsconfig_aliases(
+        tsconfig_path,
+        fact.get("tsconfig_aliases") or {},
+        existing_limitation=fact.get("limitation", ""),
+    )
 
 
 def resolve_ts_alias_targets(
@@ -374,14 +547,28 @@ def resolve_ts_alias_targets(
     package_root: str,
     js_packages: dict[str, str],
 ) -> list[tuple[str, list[str]]]:
-    """Resolve non-relative TS alias specifiers against parsed tsconfig paths/baseUrl."""
+    """Resolve non-relative TS alias specifiers against parsed tsconfig paths/baseUrl.
+
+    Exact pattern matches win first, followed by overlapping wildcard patterns ordered by
+    most-specific static prefix (then static suffix), and finally baseUrl fallback.
+    Unmatched external / scoped npm specifiers are omitted so they remain external.
+    """
     pkg_files = {path for path, pkg in js_packages.items() if pkg == package_root}
     paths_map = tsconfig.get("paths") or {}
     base_url = tsconfig.get("base_url")
     results: list[tuple[str, list[str]]] = []
 
+    wildcard_rules: list[tuple[int, int, str, str, str, list[str]]] = []
+    for pattern, targets in paths_map.items():
+        if "*" in pattern and pattern.count("*") == 1:
+            pre, suf = pattern.split("*", 1)
+            wildcard_rules.append((-len(pre), -len(suf), pattern, pre, suf, targets))
+    wildcard_rules.sort()
+
     def _lookup(candidate: str) -> list[str]:
         if not candidate or candidate == ".":
+            return []
+        if package_root != "." and candidate != package_root and not candidate.startswith(package_root + "/"):
             return []
         suffix = PurePosixPath(candidate).suffix
         if suffix in JS_EXTENSION_SET:
@@ -400,21 +587,17 @@ def resolve_ts_alias_targets(
         candidates: list[str] = []
         if spec in paths_map:
             candidates.extend(paths_map[spec])
-        for pattern, targets in paths_map.items():
-            if pattern.endswith("/*"):
-                prefix = pattern[:-1]
-                if spec.startswith(prefix):
-                    rest = spec[len(prefix) :]
-                    for target in targets:
-                        if target.endswith("/*"):
-                            t_prefix = target[:-1]
-                            cand = _safe_repo_path("", t_prefix + rest)
-                        elif target == "*":
-                            cand = _safe_repo_path("", rest)
-                        else:
-                            cand = _safe_repo_path("", target)
-                        if cand:
-                            candidates.append(cand)
+        for _neg_pre, _neg_suf, _pattern, pre, suf, targets in wildcard_rules:
+            if spec.startswith(pre) and spec.endswith(suf) and len(spec) >= len(pre) + len(suf):
+                rest = spec[len(pre) : len(spec) - len(suf) if suf else len(spec)]
+                for target in targets:
+                    if "*" in target and target.count("*") == 1:
+                        t_pre, t_suf = target.split("*", 1)
+                        cand = _safe_repo_path("", t_pre + rest + t_suf)
+                    else:
+                        cand = _safe_repo_path("", target)
+                    if cand:
+                        candidates.append(cand)
         if not candidates and base_url:
             base_prefix = "" if base_url == "." else base_url + "/"
             cand = _safe_repo_path("", base_prefix + spec)

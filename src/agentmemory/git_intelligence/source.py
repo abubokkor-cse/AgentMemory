@@ -12,7 +12,14 @@ from packaging.utils import canonicalize_name
 
 from ..secret_filter import SecretDetectedError, reject_secrets
 from .history import MANIFESTS
-from .js_imports import JS_EXTENSION_SET, js_source, resolve_js_relative_targets
+from .js_imports import (
+    JS_EXTENSION_SET,
+    js_source,
+    rebase_tsconfig_aliases,
+    resolve_js_relative_targets,
+    resolve_ts_alias_targets,
+    tsconfig_source,
+)
 from .python_imports import relative_targets
 from .workspaces import npm, pnpm, uv
 from .workspaces.discovery import nearest
@@ -698,6 +705,8 @@ def parser(path):
         return python_manifest
     if name == "package.json":
         return javascript
+    if name == "tsconfig.json":
+        return tsconfig_source
     if name.endswith(".py"):
         return python_source
     if PurePosixPath(path).suffix in JS_EXTENSION_SET:
@@ -728,7 +737,8 @@ def code_map(tree, facts, emit, manifests):
     modules = {}
     python_packages = {}
     js_packages = {}
-    for path in tree:
+    tsconfigs_by_dir = {}
+    for path, blob in tree.items():
         suffix = PurePosixPath(path).suffix
         if path.endswith(".py"):
             root = nearest(path, roots)
@@ -736,6 +746,26 @@ def code_map(tree, facts, emit, manifests):
             modules.setdefault((root, PurePosixPath(path).stem), []).append(path)
         elif suffix in JS_EXTENSION_SET:
             js_packages[path] = nearest(path, roots)
+        elif PurePosixPath(path).name == "tsconfig.json":
+            fact = facts.get((path, blob), {})
+            if isinstance(fact.get("tsconfig_aliases"), dict):
+                parent_dir = str(PurePosixPath(path).parent)
+                tsconfigs_by_dir[parent_dir] = rebase_tsconfig_aliases(
+                    path,
+                    fact["tsconfig_aliases"],
+                    existing_limitation=fact.get("limitation", ""),
+                )
+
+    def _tsconfig_for(file_path: str, pkg_root: str):
+        cur = PurePosixPath(file_path).parent
+        while True:
+            cur_str = str(cur)
+            if cur_str in tsconfigs_by_dir:
+                return tsconfigs_by_dir[cur_str]
+            if cur_str == pkg_root or cur_str == ".":
+                break
+            cur = cur.parent
+        return tsconfigs_by_dir.get(".")
     for path, blob in tree.items():
         file = PurePosixPath(path)
         package = next((p for p in file.parents if p in packages), PurePosixPath("."))
@@ -789,22 +819,26 @@ def code_map(tree, facts, emit, manifests):
         )
         for section in data.get("sections", []):
             emit("documentation", path, "Review section — " + section, blob=blob, basis="inferred")
-        for name in data.get("imports", []):
-            targets = modules.get((str(package), name.split(".")[-1]), [])
-            if len(targets) == 1 and targets[0] != path:
-                emit(
-                    "import",
-                    path,
-                    "Possible internal import",
-                    other=targets[0],
-                    module=name,
-                    blob=blob,
-                    basis="inferred",
-                )
+        if file.suffix == ".py":
+            for name in data.get("imports", []):
+                targets = modules.get((str(package), name.split(".")[-1]), [])
+                if len(targets) == 1 and targets[0] != path:
+                    emit(
+                        "import",
+                        path,
+                        "Possible internal import",
+                        other=targets[0],
+                        module=name,
+                        blob=blob,
+                        basis="inferred",
+                    )
         if file.suffix == ".py":
             rel_pairs = relative_targets(path, str(package), data.get("relative_imports", []), python_packages)
         elif file.suffix in JS_EXTENSION_SET:
             rel_pairs = resolve_js_relative_targets(path, str(package), data.get("relative_imports", []), js_packages)
+            ts_cfg = _tsconfig_for(path, str(package))
+            if ts_cfg is not None and data.get("imports"):
+                rel_pairs.extend(resolve_ts_alias_targets(data.get("imports", []), ts_cfg, str(package), js_packages))
         else:
             rel_pairs = []
         for name, targets in rel_pairs:

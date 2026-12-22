@@ -170,6 +170,7 @@ def source_facts(reader, db, project, tree, records, token):
             has_filtered_deps = bool(fact.get("filtered_dependencies"))
             has_filtered_cfg = bool(fact.get("filtered_config_keys"))
             has_truncated_cfg = bool(fact.get("truncated_config_keys"))
+            has_tsconfig_lim = "tsconfig_aliases" in fact
             if has_truncated and has_rejected:
                 reason = "import_limit_and_rejected"
             elif has_truncated:
@@ -182,6 +183,8 @@ def source_facts(reader, db, project, tree, records, token):
                 reason = "filtered_config_keys"
             elif has_truncated_cfg:
                 reason = "truncated_config_keys"
+            elif has_tsconfig_lim:
+                reason = "tsconfig_limitation"
             else:
                 reason = "other"
             partial_breakdown[reason] = partial_breakdown.get(reason, 0) + 1
