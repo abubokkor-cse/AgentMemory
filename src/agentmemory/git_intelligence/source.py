@@ -14,6 +14,7 @@ from ..secret_filter import SecretDetectedError, reject_secrets
 from .history import MANIFESTS
 from .js_imports import (
     JS_EXTENSION_SET,
+    find_nearest_tsconfig,
     js_source,
     rebase_tsconfig_aliases,
     resolve_js_relative_targets,
@@ -755,17 +756,6 @@ def code_map(tree, facts, emit, manifests):
                     fact["tsconfig_aliases"],
                     existing_limitation=fact.get("limitation", ""),
                 )
-
-    def _tsconfig_for(file_path: str, pkg_root: str):
-        cur = PurePosixPath(file_path).parent
-        while True:
-            cur_str = str(cur)
-            if cur_str in tsconfigs_by_dir:
-                return tsconfigs_by_dir[cur_str]
-            if cur_str == pkg_root or cur_str == ".":
-                break
-            cur = cur.parent
-        return tsconfigs_by_dir.get(".")
     for path, blob in tree.items():
         file = PurePosixPath(path)
         package = next((p for p in file.parents if p in packages), PurePosixPath("."))
@@ -836,7 +826,7 @@ def code_map(tree, facts, emit, manifests):
             rel_pairs = relative_targets(path, str(package), data.get("relative_imports", []), python_packages)
         elif file.suffix in JS_EXTENSION_SET:
             rel_pairs = resolve_js_relative_targets(path, str(package), data.get("relative_imports", []), js_packages)
-            ts_cfg = _tsconfig_for(path, str(package))
+            ts_cfg = find_nearest_tsconfig(path, tsconfigs_by_dir)
             if ts_cfg is not None and data.get("imports"):
                 rel_pairs.extend(resolve_ts_alias_targets(data.get("imports", []), ts_cfg, str(package), js_packages))
         else:

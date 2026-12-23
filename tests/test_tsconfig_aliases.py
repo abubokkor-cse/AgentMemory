@@ -211,3 +211,55 @@ def test_e2e_scan_and_architecture_tsconfig_cycle_external_scope_and_wildcard(ts
     partial_broken = analyze(ts_project)
     assert partial_broken["state"] == "partial"
     assert partial_broken["summary"]["cycles_incomplete"] is True
+
+
+def test_intermediate_ancestor_tsconfig_wins_over_root_and_missing_alias_is_unresolved(ts_project):
+    root = ts_project.directory
+    _put(root, "package.json", json.dumps({"name": "monorepo", "workspaces": ["apps/*"]}) + "\n")
+    _put(
+        root,
+        "apps/web/package.json",
+        json.dumps({"name": "web", "dependencies": {"@acme/sdk": "^1.0.0"}}) + "\n",
+    )
+    # Root tsconfig points @/* to a decoy directory; intermediate apps/tsconfig.json points to web/src/*.
+    _put(
+        root,
+        "tsconfig.json",
+        json.dumps({"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["apps/web/decoy/*"]}}}) + "\n",
+    )
+    _put(
+        root,
+        "apps/tsconfig.json",
+        json.dumps({"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["web/src/*"]}}}) + "\n",
+    )
+    _put(root, "apps/web/decoy/b.ts", "export const b = 'decoy';\n")
+    _put(
+        root,
+        "apps/web/src/a.ts",
+        "import { b } from '@/b';\n"
+        "import { missing } from '@/missing';\n"
+        "import { sdk } from '@acme/sdk';\n"
+        "export const a = () => [b, missing, sdk];\n",
+    )
+    _put(root, "apps/web/src/b.ts", "import { a } from './a';\nexport const b = () => a;\n")
+    _commit(root, "feat: add intermediate apps/tsconfig.json, cycle, missing alias, and external scope")
+
+    scan(ts_project)
+    report = analyze(ts_project)
+    assert report["state"] == "current"
+
+    edges = {(e["source"], e["target"]): e for e in _by_kind(report, "module_edge")}
+    assert ("apps/web/src/a.ts", "apps/web/src/b.ts") in edges
+    assert edges[("apps/web/src/a.ts", "apps/web/src/b.ts")]["via"] == "tsconfig_alias"
+    assert ("apps/web/src/a.ts", "apps/web/decoy/b.ts") not in edges
+
+    # Two-node cycle a.ts <-> b.ts is detected via apps/tsconfig.json.
+    assert report["summary"]["has_cycles"] is True
+    mod_cycles = [c for c in _by_kind(report, "cycle") if c["scope"] == "module"]
+    assert any(set(c["nodes"]) == {"apps/web/src/a.ts", "apps/web/src/b.ts"} for c in mod_cycles)
+
+    # Mapped-but-missing '@/missing' is reported as unresolved (missing target), while '@acme/sdk' stays external.
+    unresolved = [u for u in _by_kind(report, "unresolved") if u["scope"] == "module"]
+    assert [(u["path"], u["target"]) for u in unresolved] == [("apps/web/src/a.ts", "@/missing")]
+    assert "not found" in unresolved[0]["reason"].lower()
+    assert "candidates" not in unresolved[0]

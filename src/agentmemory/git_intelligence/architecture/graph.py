@@ -7,6 +7,7 @@ import sys
 from packaging.utils import canonicalize_name
 
 from ..js_imports import (
+    find_nearest_tsconfig,
     rebase_tsconfig_aliases,
     resolve_js_relative_targets,
     resolve_ts_alias_targets,
@@ -434,17 +435,6 @@ def build_graph(
     stdlib_names = sys.stdlib_module_names | {"__future__"}
     root_deps = declared_deps.get(".", set())
 
-    def _tsconfig_for_module(file_path: str, pkg_root: str) -> dict | None:
-        cur = PurePosixPath(file_path).parent
-        while True:
-            cur_str = str(cur)
-            if cur_str in tsconfigs_by_dir:
-                return tsconfigs_by_dir[cur_str]
-            if cur_str == pkg_root or cur_str == ".":
-                break
-            cur = cur.parent
-        return tsconfigs_by_dir.get(".")
-
     for path in sorted(modules_by_path):
         mod = modules_by_path[path]
         pkg = mod["package"]
@@ -485,7 +475,7 @@ def build_graph(
                         "commit": mod["commit"],
                     }
                 )
-            ts_cfg = _tsconfig_for_module(path, pkg)
+            ts_cfg = find_nearest_tsconfig(path, tsconfigs_by_dir)
             if ts_cfg is not None:
                 if ts_cfg.get("limitation"):
                     tsconfig_limited_packages.add(pkg)
@@ -516,8 +506,12 @@ def build_graph(
                             "package": pkg,
                             "path": path,
                             "target": spec,
-                            "reason": "Ambiguous tsconfig alias import matches multiple files",
-                            "candidates": matches,
+                            "reason": (
+                                "Ambiguous tsconfig alias import matches multiple files"
+                                if matches
+                                else "Mapped tsconfig alias target not found inside the scanned package"
+                            ),
+                            **({"candidates": matches} if matches else {}),
                             "basis": "inferred",
                             "commit": mod["commit"],
                         }

@@ -541,6 +541,20 @@ def parse_tsconfig_aliases(tsconfig_path: str, raw_text: str) -> dict:
     )
 
 
+def find_nearest_tsconfig(file_path: str, tsconfigs_by_dir: dict[str, dict]) -> dict | None:
+    """Walk all committed ancestor directories from a source file up to repo root '.'."""
+    if not tsconfigs_by_dir:
+        return None
+    cur = PurePosixPath(file_path).parent
+    while True:
+        cur_str = str(cur)
+        if cur_str in tsconfigs_by_dir:
+            return tsconfigs_by_dir[cur_str]
+        if cur_str == ".":
+            return None
+        cur = cur.parent
+
+
 def resolve_ts_alias_targets(
     specifiers: list[str],
     tsconfig: dict,
@@ -551,6 +565,8 @@ def resolve_ts_alias_targets(
 
     Exact pattern matches win first, followed by overlapping wildcard patterns ordered by
     most-specific static prefix (then static suffix), and finally baseUrl fallback.
+    When an explicit ``paths`` rule matches a specifier but no local file exists in the
+    owning package, ``(spec, [])`` is returned so callers can record an unresolved alias.
     Unmatched external / scoped npm specifiers are omitted so they remain external.
     """
     pkg_files = {path for path, pkg in js_packages.items() if pkg == package_root}
@@ -585,10 +601,13 @@ def resolve_ts_alias_targets(
         if not isinstance(spec, str) or _is_relative_specifier(spec) or "://" in spec:
             continue
         candidates: list[str] = []
+        matched_paths_rule = False
         if spec in paths_map:
+            matched_paths_rule = True
             candidates.extend(paths_map[spec])
         for _neg_pre, _neg_suf, _pattern, pre, suf, targets in wildcard_rules:
             if spec.startswith(pre) and spec.endswith(suf) and len(spec) >= len(pre) + len(suf):
+                matched_paths_rule = True
                 rest = spec[len(pre) : len(spec) - len(suf) if suf else len(spec)]
                 for target in targets:
                     if "*" in target and target.count("*") == 1:
@@ -598,7 +617,7 @@ def resolve_ts_alias_targets(
                         cand = _safe_repo_path("", target)
                     if cand:
                         candidates.append(cand)
-        if not candidates and base_url:
+        if not matched_paths_rule and base_url:
             base_prefix = "" if base_url == "." else base_url + "/"
             cand = _safe_repo_path("", base_prefix + spec)
             if cand:
@@ -610,6 +629,6 @@ def resolve_ts_alias_targets(
             if hits:
                 matched = hits
                 break
-        if matched:
+        if matched or matched_paths_rule:
             results.append((spec, matched))
     return results
