@@ -42,6 +42,7 @@ def _check_rule(rule):
 
 
 GUARDRAIL_OUTCOMES = frozenset({"info", "review_required", "violation"})
+NPM_DEPENDENCY_GROUPS = frozenset({"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"})
 _OVERLY_BROAD_GLOBS = frozenset({"*", "**", "**/*", "./*", "./**"})
 _GLOB_RE = re.compile(r"^[A-Za-z0-9._/*-]+$")
 _DEP_NAME_RE = re.compile(r"^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]{0,127}$")
@@ -76,7 +77,7 @@ def _check_guardrail(guardrail):
         if type(did) is not int or not 0 < did < 2**63:
             raise ValueError("Guardrail decision_id must be a positive integer.")
     if kind == "dependency":
-        allowed_keys = {"kind", "outcome", "message", "dependency", "ecosystem", "package", "decision_id"}
+        allowed_keys = {"kind", "outcome", "message", "dependency", "ecosystem", "package", "decision_id", "groups"}
         if not set(guardrail) <= allowed_keys or "dependency" not in guardrail:
             raise ValueError("Dependency guardrail requires dependency, outcome and message.")
         dep = guardrail["dependency"]
@@ -86,6 +87,20 @@ def _check_guardrail(guardrail):
         eco = guardrail.get("ecosystem", "any")
         if eco not in ("any", "python", "javascript"):
             raise ValueError("Guardrail ecosystem must be any, python or javascript.")
+        if "groups" in guardrail:
+            groups = guardrail["groups"]
+            if eco == "python":
+                raise ValueError("Guardrail groups scoping is only supported for npm (javascript) dependencies.")
+            if (
+                not isinstance(groups, list)
+                or not groups
+                or any(not isinstance(g, str) or g not in NPM_DEPENDENCY_GROUPS for g in groups)
+                or len(set(groups)) != len(groups)
+            ):
+                raise ValueError(
+                    "Guardrail groups must be a non-empty list of unique npm dependency groups "
+                    "(dependencies, devDependencies, peerDependencies, optionalDependencies)."
+                )
         pkg = guardrail.get("package", "")
         if pkg != "":
             _check_glob(pkg, "package")

@@ -15,9 +15,11 @@ from ..history import MANIFESTS, changes
 from ..reader import MAX_FILE, MAX_TOTAL, Reader, ScanError, allowed, decode
 from ..source import (
     MAX_FACT_BYTES,
+    derive_javascript_dependency_groups,
     javascript,
     parse_javascript_config_keys,
     parse_javascript_dependencies,
+    parse_javascript_dependency_details,
     parse_python_config_keys,
     parse_python_dependencies,
     python_manifest,
@@ -199,6 +201,79 @@ def _read_blobs_with_reasons(reader: Reader, blob_ids: set[str]) -> tuple[dict[s
     return blobs, reasons
 
 
+def _dep_groups_by_name(doc: dict) -> dict[str, list[str]]:
+    """Map normalized npm dependency names to sorted package.json section names."""
+    by_section = derive_javascript_dependency_groups(parse_javascript_dependency_details(doc))
+    by_dep: dict[str, list[str]] = {}
+    for section, names_list in by_section.items():
+        for name in names_list:
+            by_dep.setdefault(name, []).append(section)
+    return {name: sorted(sections) for name, sections in by_dep.items()}
+
+
+def _parse_manifest_deps_with_groups(
+    path: str,
+    raw: bytes | None,
+    *,
+    missing_reason: str = "missing_blob",
+) -> tuple[dict[str, str] | None, dict[str, list[str]] | None, str | None]:
+    """Parse manifest dependencies and optional npm group membership."""
+    if raw is None:
+        return None, None, missing_reason
+    if b"\0" in raw:
+        return None, None, "binary_manifest"
+    if len(raw) > MAX_FILE:
+        return None, None, "oversized_manifest"
+    text = decode(raw)
+    if raw and not text:
+        return None, None, "unsupported_encoding"
+
+    name = PurePosixPath(path).name
+    if name == "pyproject.toml":
+        try:
+            doc = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            return None, None, "invalid_toml"
+        project = doc.get("project", {})
+        if not isinstance(project, dict):
+            return None, None, "unsupported_dependency_declaration"
+        dynamic = project.get("dynamic", [])
+        if not isinstance(dynamic, list):
+            return None, None, "unsupported_dependency_declaration"
+        if "dependencies" in dynamic:
+            return None, None, "dynamic_dependencies"
+        accepted, filtered, err_reason = parse_python_dependencies(project.get("dependencies", []))
+        if err_reason is not None:
+            return None, None, err_reason
+        if filtered:
+            return None, None, "filtered_dependencies"
+        try:
+            parsed = python_manifest(text)
+        except (KeyError, ValueError, TypeError, RecursionError, AttributeError, OverflowError):
+            return None, None, "unsupported_dependency_declaration"
+        if len(json.dumps(parsed)) > MAX_FACT_BYTES:
+            return None, None, "oversized_manifest"
+        return accepted, None, None
+    if name == "package.json":
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError:
+            return None, None, "invalid_json"
+        accepted, filtered, err_reason = parse_javascript_dependencies(doc)
+        if err_reason is not None:
+            return None, None, err_reason
+        if filtered:
+            return None, None, "filtered_dependencies"
+        try:
+            parsed = javascript(text)
+        except (KeyError, ValueError, TypeError, RecursionError, AttributeError, OverflowError):
+            return None, None, "unsupported_dependency_declaration"
+        if len(json.dumps(parsed)) > MAX_FACT_BYTES:
+            return None, None, "oversized_manifest"
+        return accepted, _dep_groups_by_name(doc), None
+    return None, None, "unsupported_dependency_declaration"
+
+
 def _parse_manifest_deps(
     path: str,
     raw: bytes | None,
@@ -206,60 +281,8 @@ def _parse_manifest_deps(
     missing_reason: str = "missing_blob",
 ) -> tuple[dict[str, str] | None, str | None]:
     """Parse manifest dependencies and return (normalized->raw map, None) or (None, privacy-safe reason)."""
-    if raw is None:
-        return None, missing_reason
-    if b"\0" in raw:
-        return None, "binary_manifest"
-    if len(raw) > MAX_FILE:
-        return None, "oversized_manifest"
-    text = decode(raw)
-    if raw and not text:
-        return None, "unsupported_encoding"
-
-    name = PurePosixPath(path).name
-    if name == "pyproject.toml":
-        try:
-            doc = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
-            return None, "invalid_toml"
-        project = doc.get("project", {})
-        if not isinstance(project, dict):
-            return None, "unsupported_dependency_declaration"
-        dynamic = project.get("dynamic", [])
-        if not isinstance(dynamic, list):
-            return None, "unsupported_dependency_declaration"
-        if "dependencies" in dynamic:
-            return None, "dynamic_dependencies"
-        accepted, filtered, err_reason = parse_python_dependencies(project.get("dependencies", []))
-        if err_reason is not None:
-            return None, err_reason
-        if filtered:
-            return None, "filtered_dependencies"
-        try:
-            parsed = python_manifest(text)
-        except (KeyError, ValueError, TypeError, RecursionError, AttributeError, OverflowError):
-            return None, "unsupported_dependency_declaration"
-        if len(json.dumps(parsed)) > MAX_FACT_BYTES:
-            return None, "oversized_manifest"
-        return accepted, None
-    if name == "package.json":
-        try:
-            doc = json.loads(text)
-        except json.JSONDecodeError:
-            return None, "invalid_json"
-        accepted, filtered, err_reason = parse_javascript_dependencies(doc)
-        if err_reason is not None:
-            return None, err_reason
-        if filtered:
-            return None, "filtered_dependencies"
-        try:
-            parsed = javascript(text)
-        except (KeyError, ValueError, TypeError, RecursionError, AttributeError, OverflowError):
-            return None, "unsupported_dependency_declaration"
-        if len(json.dumps(parsed)) > MAX_FACT_BYTES:
-            return None, "oversized_manifest"
-        return accepted, None
-    return None, "unsupported_dependency_declaration"
+    accepted, _groups, reason = _parse_manifest_deps_with_groups(path, raw, missing_reason=missing_reason)
+    return accepted, reason
 
 
 def _parse_manifest_config_keys(
@@ -434,6 +457,7 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
 
         # Parse old side.
         old_deps: dict[str, str] | None
+        old_groups: dict[str, list[str]] | None = None
         old_reason: str | None = None
         old_cfg_keys: set[str] | None
         old_cfg_filtered = 0
@@ -444,13 +468,16 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
         else:
             old_raw = blobs.get(entry["old"])
             old_missing = blob_reasons.get(entry["old"], "missing_blob")
-            old_deps, old_reason = _parse_manifest_deps(previous, old_raw, missing_reason=old_missing)
+            old_deps, old_groups, old_reason = _parse_manifest_deps_with_groups(
+                previous, old_raw, missing_reason=old_missing
+            )
             old_cfg_keys, old_cfg_filtered, old_cfg_truncated, _ = _parse_manifest_config_keys(
                 previous, old_raw, missing_reason=old_missing
             )
 
         # Parse new side.
         new_deps: dict[str, str] | None
+        new_groups: dict[str, list[str]] | None = None
         new_reason: str | None = None
         new_cfg_keys: set[str] | None
         new_cfg_filtered = 0
@@ -461,7 +488,7 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
         elif target == "working_tree":
             if working_bytes is None and working_error is None:
                 working_bytes, working_error = _read_working_file(root, path)
-            new_deps, new_reason = _parse_manifest_deps(
+            new_deps, new_groups, new_reason = _parse_manifest_deps_with_groups(
                 path, working_bytes, missing_reason=working_error or "unreadable_working_file"
             )
             new_cfg_keys, new_cfg_filtered, new_cfg_truncated, _ = _parse_manifest_config_keys(
@@ -470,7 +497,9 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
         else:
             new_raw = blobs.get(entry["new"]) if entry["new"].strip("0") else None
             new_missing = blob_reasons.get(entry["new"], "missing_blob")
-            new_deps, new_reason = _parse_manifest_deps(path, new_raw, missing_reason=new_missing)
+            new_deps, new_groups, new_reason = _parse_manifest_deps_with_groups(
+                path, new_raw, missing_reason=new_missing
+            )
             new_cfg_keys, new_cfg_filtered, new_cfg_truncated, _ = _parse_manifest_config_keys(
                 path, new_raw, missing_reason=new_missing
             )
@@ -581,27 +610,43 @@ def read_diff(root: Path, *, target: str, base_ref: str = "") -> dict:
                     }
                 )
             if new_deps:
-                dep_deltas.append(
-                    {
-                        "path": path,
-                        "ecosystem": manifest_ecosystem(path),
-                        "added": sorted(new_deps.values()),
-                        "removed": [],
-                    }
-                )
+                new_delta: dict = {
+                    "path": path,
+                    "ecosystem": manifest_ecosystem(path),
+                    "added": sorted(new_deps.values()),
+                    "removed": [],
+                }
+                if new_groups is not None:
+                    new_delta["new_groups"] = {new_deps[n]: new_groups[n] for n in new_deps if n in new_groups}
+                dep_deltas.append(new_delta)
             continue
 
         added_norms = sorted(set(new_deps) - set(old_deps))
         removed_norms = sorted(set(old_deps) - set(new_deps))
-        if added_norms or removed_norms:
-            delta = {
+        group_changes: list[dict] = []
+        if ecosystem == "javascript" and old_groups is not None and new_groups is not None:
+            for norm in sorted(set(new_deps) & set(old_deps)):
+                og = old_groups.get(norm, [])
+                ng = new_groups.get(norm, [])
+                if og != ng:
+                    group_changes.append(
+                        {"dependency": new_deps[norm], "old_groups": og, "new_groups": ng}
+                    )
+        renamed_manifest = previous != path and old_is_manifest and new_is_manifest
+        if added_norms or removed_norms or group_changes or renamed_manifest:
+            delta: dict = {
                 "path": path if new_is_manifest else previous,
                 "ecosystem": ecosystem,
                 "added": [new_deps[n] for n in added_norms],
                 "removed": [old_deps[n] for n in removed_norms],
             }
-            if previous != path and old_is_manifest and new_is_manifest:
+            if ecosystem == "javascript" and new_groups is not None:
+                delta["new_groups"] = {new_deps[n]: new_groups[n] for n in new_deps if n in new_groups}
+            if group_changes:
+                delta["group_changes"] = group_changes
+            if renamed_manifest:
                 delta["previous_path"] = previous
+                delta["new_dependencies"] = sorted(new_deps.values())
             dep_deltas.append(delta)
 
     if manifests_seen == 0:
