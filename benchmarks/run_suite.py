@@ -197,15 +197,15 @@ def _bench_git_budgets_and_guardrails(budgets: tuple[int, ...]) -> dict:
                     ),
                 ),
                 (
-                    "no-py-redis-api",
+                    "no-py-redis",
                     "cross_ecosystem_negative",
                     False,
                     (
-                        'version = 2\nname = "no-py-redis-api"\ntype = "guardrail"\n'
-                        'description = "Block Redis in apps/api Python."\n'
+                        'version = 2\nname = "no-py-redis"\ntype = "guardrail"\n'
+                        'description = "Block Redis in Python manifests."\n'
                         '[guardrail]\nkind = "dependency"\necosystem = "python"\n'
-                        'package = "apps/api"\ndependency = "redis"\n'
-                        'outcome = "violation"\nmessage = "Do not add redis to apps/api."\n'
+                        'dependency = "redis"\n'
+                        'outcome = "violation"\nmessage = "Do not add redis to Python manifests."\n'
                     ),
                 ),
                 (
