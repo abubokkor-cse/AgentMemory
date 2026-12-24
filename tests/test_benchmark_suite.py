@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import subprocess
 import sys
@@ -57,8 +58,16 @@ def test_benchmark_suite_quick_mode_budgets_and_guardrail_metrics():
     assert by_category["boundary_negative"]["classification"] == "tn"
 
 
+def _load_run_suite():
+    spec = importlib.util.spec_from_file_location("benchmarks_run_suite", ROOT / "benchmarks" / "run_suite.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_guardrail_scoring_separates_positive_and_negative_inconclusive_and_reports_coverage():
-    from benchmarks.run_suite import _score_guardrail_cases
+    _score_guardrail_cases = _load_run_suite()._score_guardrail_cases
 
     labeled = [
         ("pos-hit", "pos_hit", True),
