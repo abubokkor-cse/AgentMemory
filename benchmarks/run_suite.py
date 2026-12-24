@@ -145,6 +145,67 @@ def _measure_budget_series(unbounded_payload: dict, run_bounded, budgets: tuple[
     }
 
 
+def _score_guardrail_cases(
+    labeled_cases: list[tuple[str, str, bool]], findings: dict[str, str]
+) -> dict:
+    """Score labeled guardrail outcomes, separating inconclusive results from TP/FP/TN/FN."""
+    tp = fp = tn = fn = 0
+    inconclusive = inconclusive_positive = inconclusive_negative = 0
+    cases = []
+    for name, category, expected_positive in labeled_cases:
+        outcome = findings.get(name, "missing")
+        if outcome in ("violation", "review_required"):
+            if expected_positive:
+                tp += 1
+                classification = "tp"
+            else:
+                fp += 1
+                classification = "fp"
+        elif outcome == "pass":
+            if expected_positive:
+                fn += 1
+                classification = "fn"
+            else:
+                tn += 1
+                classification = "tn"
+        else:
+            inconclusive += 1
+            if expected_positive:
+                inconclusive_positive += 1
+            else:
+                inconclusive_negative += 1
+            classification = "inconclusive"
+        cases.append(
+            {
+                "rule": name,
+                "category": category,
+                "expected_positive": expected_positive,
+                "actual_outcome": outcome,
+                "classification": classification,
+            }
+        )
+    total = len(labeled_cases)
+    evaluated = tp + fp + tn + fn
+    coverage = round(evaluated / total, 4) if total else 0.0
+    precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
+    recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
+    return {
+        "total": total,
+        "evaluated": evaluated,
+        "inconclusive": inconclusive,
+        "inconclusive_positive": inconclusive_positive,
+        "inconclusive_negative": inconclusive_negative,
+        "coverage": coverage,
+        "tp": tp,
+        "fp": fp,
+        "tn": tn,
+        "fn": fn,
+        "precision": precision,
+        "recall": recall,
+        "cases": cases,
+    }
+
+
 def _bench_git_budgets_and_guardrails(budgets: tuple[int, ...]) -> dict:
     orig_registry_path = registry.registry_path
     with TemporaryDirectory() as tmp:
@@ -250,34 +311,10 @@ def _bench_git_budgets_and_guardrails(budgets: tuple[int, ...]) -> dict:
                 registry.change(scope, "enable", name)
 
             findings = {f["rule"]: f["outcome"] for f in evaluate_guardrails(dash, include_passing=True)}
-            tp = fp = tn = fn = 0
-            cases = []
-            for name, category, expected_positive, _toml in labeled_rules:
-                outcome = findings.get(name, "missing")
-                predicted_positive = outcome in ("violation", "review_required")
-                if expected_positive and predicted_positive:
-                    tp += 1
-                    classification = "tp"
-                elif not expected_positive and predicted_positive:
-                    fp += 1
-                    classification = "fp"
-                elif not expected_positive and outcome == "pass":
-                    tn += 1
-                    classification = "tn"
-                else:
-                    fn += 1
-                    classification = "fn"
-                cases.append(
-                    {
-                        "rule": name,
-                        "category": category,
-                        "expected_positive": expected_positive,
-                        "actual_outcome": outcome,
-                        "classification": classification,
-                    }
-                )
-            precision = round(tp / (tp + fp), 4) if (tp + fp) else 0.0
-            recall = round(tp / (tp + fn), 4) if (tp + fn) else 0.0
+            guardrails_report = _score_guardrail_cases(
+                [(name, category, expected_positive) for name, category, expected_positive, _toml in labeled_rules],
+                findings,
+            )
 
             # Measure file preflight against an unbounded reference (budget=None).
             preflight_files = ["apps/api/service.py", "src/ui/view.py"]
@@ -318,15 +355,7 @@ def _bench_git_budgets_and_guardrails(budgets: tuple[int, ...]) -> dict:
                     "file_preflight": file_budgets,
                     "diff_preflight": diff_budgets,
                 },
-                "guardrails": {
-                    "tp": tp,
-                    "fp": fp,
-                    "tn": tn,
-                    "fn": fn,
-                    "precision": precision,
-                    "recall": recall,
-                    "cases": cases,
-                },
+                "guardrails": guardrails_report,
             }
         finally:
             registry.registry_path = orig_registry_path
