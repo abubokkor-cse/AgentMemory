@@ -511,7 +511,7 @@ def rebase_tsconfig_aliases(tsconfig_path: str, raw_aliases: dict, *, existing_l
                 if safe_dir is None:
                     limitations.append(f"Rejected path target escaping repository root for {pattern}.")
                     continue
-                if t_pre.endswith("/"):
+                if not t_pre or t_pre.endswith("/"):
                     rebased = f"{safe_dir}/*{t_suf}" if safe_dir != "." else f"*{t_suf}"
                 else:
                     rebased = f"{safe_dir}*{t_suf}" if safe_dir != "." else f"*{t_suf}"
@@ -563,11 +563,13 @@ def resolve_ts_alias_targets(
 ) -> list[tuple[str, list[str]]]:
     """Resolve non-relative TS alias specifiers against parsed tsconfig paths/baseUrl.
 
-    Exact pattern matches win first, followed by overlapping wildcard patterns ordered by
-    most-specific static prefix (then static suffix), and finally baseUrl fallback.
-    When an explicit ``paths`` rule matches a specifier but no local file exists in the
-    owning package, ``(spec, [])`` is returned so callers can record an unresolved alias.
-    Unmatched external / scoped npm specifiers are omitted so they remain external.
+    Exact pattern matches win first; otherwise only the single longest-prefix wildcard
+    match (breaking ties by longest static suffix, then pattern) is selected. Fallback
+    targets are tried only within that selected mapping—missing targets do not fall
+    through to broader wildcard patterns or baseUrl. When an explicit ``paths`` rule
+    matches a specifier but no local file exists in the owning package, ``(spec, [])``
+    is returned so callers can record an unresolved alias. Unmatched external / scoped
+    npm specifiers are omitted so they remain external.
     """
     pkg_files = {path for path, pkg in js_packages.items() if pkg == package_root}
     paths_map = tsconfig.get("paths") or {}
@@ -602,21 +604,23 @@ def resolve_ts_alias_targets(
             continue
         candidates: list[str] = []
         matched_paths_rule = False
-        if spec in paths_map:
+        if "*" not in spec and spec in paths_map:
             matched_paths_rule = True
             candidates.extend(paths_map[spec])
-        for _neg_pre, _neg_suf, _pattern, pre, suf, targets in wildcard_rules:
-            if spec.startswith(pre) and spec.endswith(suf) and len(spec) >= len(pre) + len(suf):
-                matched_paths_rule = True
-                rest = spec[len(pre) : len(spec) - len(suf) if suf else len(spec)]
-                for target in targets:
-                    if "*" in target and target.count("*") == 1:
-                        t_pre, t_suf = target.split("*", 1)
-                        cand = _safe_repo_path("", t_pre + rest + t_suf)
-                    else:
-                        cand = _safe_repo_path("", target)
-                    if cand:
-                        candidates.append(cand)
+        else:
+            for _neg_pre, _neg_suf, _pattern, pre, suf, targets in wildcard_rules:
+                if spec.startswith(pre) and spec.endswith(suf) and len(spec) >= len(pre) + len(suf):
+                    matched_paths_rule = True
+                    rest = spec[len(pre) : len(spec) - len(suf) if suf else len(spec)]
+                    for target in targets:
+                        if "*" in target and target.count("*") == 1:
+                            t_pre, t_suf = target.split("*", 1)
+                            cand = _safe_repo_path("", t_pre + rest + t_suf)
+                        else:
+                            cand = _safe_repo_path("", target)
+                        if cand:
+                            candidates.append(cand)
+                    break
         if not matched_paths_rule and base_url:
             base_prefix = "" if base_url == "." else base_url + "/"
             cand = _safe_repo_path("", base_prefix + spec)

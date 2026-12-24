@@ -263,3 +263,103 @@ def test_intermediate_ancestor_tsconfig_wins_over_root_and_missing_alias_is_unre
     assert [(u["path"], u["target"]) for u in unresolved] == [("apps/web/src/a.ts", "@/missing")]
     assert "not found" in unresolved[0]["reason"].lower()
     assert "candidates" not in unresolved[0]
+
+
+def test_selected_mapping_does_not_fall_through_to_broader_wildcard(ts_project):
+    root = ts_project.directory
+    _put(root, "package.json", json.dumps({"name": "web"}) + "\n")
+    _put(
+        root,
+        "tsconfig.json",
+        json.dumps(
+            {
+                "compilerOptions": {
+                    "baseUrl": ".",
+                    "paths": {
+                        "@/foo": ["missing/exact"],
+                        "@/components/*": ["src/missing/*", "src/fallback/*"],
+                        "@/*": ["src/*"],
+                    },
+                }
+            }
+        )
+        + "\n",
+    )
+    _put(
+        root,
+        "src/app.ts",
+        "import { foo } from '@/foo';\n"
+        "import { button } from '@/components/button';\n"
+        "import { card } from '@/components/card';\n"
+        "import { bar } from '@/bar';\n"
+        "export const app = () => [foo, button, card, bar];\n",
+    )
+    # Present under broader '@/*' targets, but must NOT be matched by missing exact or more-specific rules.
+    _put(root, "src/foo.ts", "export const foo = 'broader-foo';\n")
+    _put(root, "src/components/button.ts", "export const button = 'broader-button';\n")
+    # Present under second fallback target within the selected '@/components/*' mapping.
+    _put(root, "src/fallback/card.ts", "export const card = 'fallback-card';\n")
+    # Present under '@/*' when no more-specific rule matches.
+    _put(root, "src/bar.ts", "export const bar = 'bar';\n")
+    _commit(root, "feat: add exact and more-specific wildcard missing targets with broader wildcard")
+
+    scan(ts_project)
+    before = ts_project.database.read_bytes()
+    report = analyze(ts_project)
+    assert ts_project.database.read_bytes() == before
+    assert report["state"] == "current"
+
+    edges = {(e["source"], e["target"]): e for e in _by_kind(report, "module_edge")}
+    # Fallback within the selected mapping and unmatched broader wildcard both resolve.
+    assert ("src/app.ts", "src/fallback/card.ts") in edges
+    assert edges[("src/app.ts", "src/fallback/card.ts")]["via"] == "tsconfig_alias"
+    assert ("src/app.ts", "src/bar.ts") in edges
+    assert edges[("src/app.ts", "src/bar.ts")]["via"] == "tsconfig_alias"
+
+    # Neither the missing exact rule nor the missing more-specific wildcard falls through to '@/*'.
+    assert ("src/app.ts", "src/foo.ts") not in edges
+    assert ("src/app.ts", "src/components/button.ts") not in edges
+
+    unresolved = [u for u in _by_kind(report, "unresolved") if u["scope"] == "module"]
+    assert [(u["path"], u["target"]) for u in unresolved] == [
+        ("src/app.ts", "@/components/button"),
+        ("src/app.ts", "@/foo"),
+    ]
+    assert all("not found" in u["reason"].lower() for u in unresolved)
+
+
+def test_bare_wildcard_target_with_base_url_resolves_in_scan_and_graph(ts_project):
+    root = ts_project.directory
+    tsconfig_text = (
+        json.dumps(
+            {
+                "compilerOptions": {
+                    "baseUrl": "src",
+                    "paths": {
+                        "@/*": ["*"],
+                    },
+                }
+            }
+        )
+        + "\n"
+    )
+    parsed = parse_tsconfig_aliases("tsconfig.json", tsconfig_text)
+    assert parsed["base_url"] == "src"
+    assert parsed["paths"] == {"@/*": ["src/*"]}
+
+    _put(root, "package.json", json.dumps({"name": "web"}) + "\n")
+    _put(root, "tsconfig.json", tsconfig_text)
+    _put(root, "src/index.ts", "import { foo } from '@/foo';\nexport const main = () => foo;\n")
+    _put(root, "src/foo.ts", "export const foo = 'ok';\n")
+    _commit(root, "feat: map @/* to bare wildcard under baseUrl src")
+
+    scan(ts_project)
+    before = ts_project.database.read_bytes()
+    report = analyze(ts_project)
+    assert ts_project.database.read_bytes() == before
+    assert report["state"] == "current"
+
+    edges = {(e["source"], e["target"]): e for e in _by_kind(report, "module_edge")}
+    assert ("src/index.ts", "src/foo.ts") in edges
+    assert edges[("src/index.ts", "src/foo.ts")]["via"] == "tsconfig_alias"
+    assert [u for u in _by_kind(report, "unresolved") if u["scope"] == "module"] == []
